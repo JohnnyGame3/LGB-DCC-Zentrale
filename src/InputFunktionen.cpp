@@ -5,6 +5,7 @@
 #include "SSD1306Display.h"
 #include "InputFunktionen.h"
 
+/*
 // Variablen zum Speichern des aktuellen und vorherigen Poti-Werts
 int lastPotiValue = 0;  // Anfangswert für den Vergleich
 int currentPotiValue = 0;  // Variable für den aktuellen Poti-Wert
@@ -124,3 +125,4 @@ bool Befehlaenderungerkannt()
     return(false);
   }
 }
+*/

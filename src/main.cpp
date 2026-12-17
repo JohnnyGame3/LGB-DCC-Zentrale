@@ -5,45 +5,28 @@
 #include "DCC.h"
 #include "SSD1306Display.h"
 
-unsigned long vergangeneMillis;
 void setup()
 {
-  // Initialisiere die serielle Kommunikation
-  //Serial.begin(115200);
+  // Serial.begin(115200);
+  // initDisplay();
 
-  //initDisplay();          // Initialisiere das Display
+  SetupH_Bruecke();         // Pins der H-Brücke als Ausgänge
+  SetupRelais();            // Relais-Pins
+  BrueckeDeaktivieren();    // Brücke erstmal aus
 
-  SetupH_Bruecke(); // Initialisiere die H-Brücke
+  DccStart();               // Timer-Interrupt starten (setup() läuft auf Core 1 -> ISR auf Core 1)
 
-  SetupRelais();        // Initialisiere die Relais-Pins
+  SetupESPNow();            // WiFi/ESP-NOW läuft auf Core 0
 
-  BrueckeDeaktivieren();    // Initialisierung: Brücke deaktivieren
+  // Task auf Core 0: verarbeitet Daten, baut Pakete, wiederholt Befehle, schaltet Relais
+  xTaskCreatePinnedToCore(DccTask, "DccTask", 4096, nullptr, 1, nullptr, 0);
 
-  SetupESPNow(); // Initialisiere ESP-NOW
-
-  BrueckeAktivieren();
+  BrueckeAktivieren();      // Signal liegt schon an, jetzt Brücke freigeben
 }
- 
 
 void loop()
 {
-  if(lok1Neu || lok2Neu || weicheNeu)
-  {
-    VerarbeiteNeueDaten();  // Liest die neuen daten ein und sendet sie direkt
-  }
-  // Regelmäßige Befehlswiederholung
-  else if (millis() - vergangeneMillis >= LETZTE_BEFEHLE_WIEDERHOLEN) 
-  {
-    vergangeneMillis = millis();
-  
-    WiederholeBefehle(); // Lok- und Funktionsbefehle wiederholen
-  }
-  else // Leerlaufpaket kontinuierlich senden
-  {
-    Leerlaufpaket();
-  }
-  if(relaisNeu)
-  {
-    SchalteRelais(); // Schalte Relais ein oder aus
-  }
+  // Nichts zu tun: Core 1 gehört dem DCC-Interrupt
+  vTaskDelay(pdMS_TO_TICKS(1000));
 }
+

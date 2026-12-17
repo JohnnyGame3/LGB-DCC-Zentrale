@@ -4,7 +4,7 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
-
+/*
 // Erstelle ein SSD1306-Objekt
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
@@ -47,3 +47,4 @@ void displayPotiValue(int speedValue)
   //Serial.print("Poti-Wert auf dem Display: ");
   //Serial.println(speedValue);
 }
+*/
