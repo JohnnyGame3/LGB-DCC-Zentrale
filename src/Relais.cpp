@@ -1,45 +1,65 @@
 #include "Relais.h"
 #include "Defines.h"
 
-unsigned long vergangeneMillisRelais = 0; // Variable für die vergangene Zeit
+// Eigener Task: die Impulse bleiben dadurch exakt RelaiAnZeit lang, egal wie viel der DccTask gerade zu senden hat.
+// Pro Ausgang läuft ein eigener Timer, mehrere Weichen/Signale können gleichzeitig schalten.
+// Die Spulen sind low-aktiv (LOW = Relais an).
 
-void SetupRelais() 
+struct RelaisBefehl { uint8_t index; bool gerade; };
+
+static QueueHandle_t relaisQueue = nullptr;
+static uint32_t relaisEnde[ANZ_RELAIS];
+static bool     relaisLaeuft[ANZ_RELAIS];
+
+static void ausgangAus(int i)
 {
-    for (int i = 0; i < 4; i++) 
-    {
-        pinMode(geradePins[i], OUTPUT);
-        pinMode(geschaltenPins[i], OUTPUT);
-        digitalWrite(geradePins[i], HIGH);
-        digitalWrite(geschaltenPins[i], HIGH);
-    }
+  digitalWrite(geradePins[i], HIGH);
+  digitalWrite(geschaltenPins[i], HIGH);
+  relaisLaeuft[i] = false;
 }
 
-void SchalteRelais() 
+static void relaisTask(void*)
 {
-    if (weicheRelais < 128 || weicheRelais > 133) return;
+  for (;;)
+  {
+    uint32_t jetzt = millis();
 
-    int index = weicheRelais - 129;
-
-    static bool relaisAktiv = false;
-
-    if (!relaisAktiv)
+    for (int i = 0; i < ANZ_RELAIS; i++)                   // abgelaufene Impulse beenden
     {
-        if (zustandRalais == false) 
-        {
-            digitalWrite(geradePins[index], LOW);
-        } 
-        else 
-        {
-            digitalWrite(geschaltenPins[index], LOW);
-        }
-        vergangeneMillisRelais = millis();  // Zeit merken
-        relaisAktiv = true;
+      if (relaisLaeuft[i] && (int32_t)(jetzt - relaisEnde[i]) >= 0) ausgangAus(i);
     }
-    else if (millis() - vergangeneMillisRelais >= RelaiAnZeit) 
+
+    RelaisBefehl b;
+    while (xQueueReceive(relaisQueue, &b, 0) == pdTRUE)    // neue Befehle starten
     {
-        digitalWrite(geradePins[index], HIGH);
-        digitalWrite(geschaltenPins[index], HIGH);
-        relaisNeu = false;
-        relaisAktiv = false;
+      ausgangAus(b.index);                                 // Gegenspule sicher aus, nie beide gleichzeitig
+      digitalWrite(b.gerade ? geradePins[b.index] : geschaltenPins[b.index], LOW);
+      relaisLaeuft[b.index] = true;
+      relaisEnde[b.index] = millis() + RelaiAnZeit;
     }
+
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+void SetupRelais()
+{
+  for (int i = 0; i < ANZ_RELAIS; i++)
+  {
+    pinMode(geradePins[i], OUTPUT);
+    pinMode(geschaltenPins[i], OUTPUT);
+    digitalWrite(geradePins[i], HIGH);
+    digitalWrite(geschaltenPins[i], HIGH);
+    relaisLaeuft[i] = false;
+    relaisEnde[i] = 0;
+  }
+  relaisQueue = xQueueCreate(8, sizeof(RelaisBefehl));
+  xTaskCreatePinnedToCore(relaisTask, "Relais", 2048, nullptr, 2, nullptr, 0);
+}
+
+bool RelaisEinreihen(int adr, bool gerade)
+{
+  if (adr < RELAIS_ADR_MIN || adr > RELAIS_ADR_MAX || !relaisQueue) return false;
+  RelaisBefehl b = { (uint8_t)(adr - RELAIS_ADR_MIN), gerade };
+  return xQueueSend(relaisQueue, &b, 0) == pdTRUE;
 }

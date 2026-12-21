@@ -1,0 +1,42 @@
+#ifndef LOKTABELLE_H
+#define LOKTABELLE_H
+
+#include <Arduino.h>
+
+// Änderung eines Lok-Zustands, die noch per MQTT gemeldet werden muss
+struct LokAenderung
+{
+  uint8_t  adr;
+  bool     speedGeaendert;
+  bool     richtungGeaendert;
+  uint8_t  speed;
+  bool     richtung;
+  uint64_t funkGeaendert;     // Bit n = Funktion n hat sich geändert
+  uint64_t funk;              // aktueller Zustand aller Funktionen (Bit n = Fn)
+};
+
+void LokTabelleInit();
+
+// Alle Setter sind thread-sicher (ESP-NOW-Callback, MQTT-Task) und können von überall aufgerufen werden.
+// Sie senden nichts selbst, sondern markieren nur. Gesendet wird im DccTask.
+bool LokSetzeGeschwindigkeit(int adr, int speed, bool vorwaerts, int stufen);   // alles auf einmal (Handregler)
+bool LokSetzeSpeed(int adr, int speed);                                         // nur Geschwindigkeit (HA)
+bool LokSetzeRichtung(int adr, bool vorwaerts);                                 // nur Richtung (HA)
+bool LokSetzeFunktion(int adr, int nr, bool an);                                // F0 bis F32
+void LokSetzeStufen(int adr, int stufen);                                       // 28 oder 126, ohne Aktivierung
+void LokNothalt(int adr);
+void LokNothaltAlle();
+
+// Für die MQTT-Rückmeldung
+void LokMarkiereAllesFuerMqtt(int adr);
+bool LokNaechsteAenderung(LokAenderung& out);
+
+// Weichen (thread-sichere Warteschlange, gesendet wird im DccTask)
+bool WeicheEinreihen(int adr, bool zustand);
+bool WeicheHole(int& adr, bool& zustand);                 // nur DccTask
+bool WeicheNaechsteAenderung(int& adr, bool& zustand);    // nur MQTT-Task
+
+// Nur DccTask: geänderte Befehle senden, Refresh, aufräumen
+void LokTabelleVerarbeite();
+
+#endif

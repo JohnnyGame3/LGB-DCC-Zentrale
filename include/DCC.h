@@ -3,7 +3,8 @@
 
 #include <Arduino.h>
 #include "Defines.h"
-//#include "InputFunktionen.h"
+#include "LokTabelle.h"
+#include "InputFunktionen.h"
 #include "DCCProgrammierung.h"
 #include "EspNowEmpfangen.h"
 #include "Relais.h"
@@ -12,35 +13,27 @@
 void SetupH_Bruecke();
 void BrueckeDeaktivieren();
 void BrueckeAktivieren();
-// Funktionsprototypen
-//void DCC_Bit(int microDelay);
-//void SendeDCCPaket(byte* packet, int length);
-//void Leerlaufpaket();
 
+// DCC-Ausgabe (Timer-Interrupt)
+void DccStart();
+void DccTask(void*);                                            // FreeRTOS-Task (Core 0)
+void SendeDCCPaket(byte* packet, int length);                   // Standard-Wiederholungen
+void SendeDCCPaketWdh(byte* packet, int length, uint8_t wdh);   // eigene Wiederholungszahl
+uint8_t DccPufferBelegt();                                      // Anzahl wartender Pakete im Ringpuffer
 
-// Programmier Befehl
-void NeueDecoderAddresseFestlegen(int address);
+// Achtung: alle Sende-Funktionen dürfen nur aus dem DccTask aufgerufen werden (ein Schreiber im Ringpuffer)
 
 // Steuer Befehle
-// stufen: 28 oder 126 (Standard 28, damit alter Code weiter funktioniert)
-void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen = 28);
-void SendeFunktion(int lokAdresse, bool funktionen[]);
+// stufen: 28 oder 126, speed -1 = Nothalt
+void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen = 28, uint8_t wdh = Wiederholungen);
+// gruppe 0: F0-F4, 1: F5-F8, 2: F9-F12, 3: F13-F20, 4: F21-F28, 5: F29-F36; funk: Bit n = Funktion n
+void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh);
 void SendeWeichenFunktion(int weichenAdresse, bool zustand);
-
-void WiederholeBefehle();
-void VerarbeiteNeueDaten();
 
 // Erstellte Bytes
 byte LokByteErstellen(int lokAdresse);
 byte GeschwByteErstellen(int speed, bool fahrtrichtung);      // 28 Stufen
 byte GeschwByteErstellen128(int speed, bool fahrtrichtung);   // 126 Stufen
-byte FunktionsByteErstellen(bool funktionen[], int gruppe);   // gruppe 1: F0-F4, 2: F5-F8, 3: F9-F12
 byte berechneWeichenBytePaket(int adresse, bool schaltzustand, int byteNum);
 
-// DCC-Ausgabe (Timer-Interrupt)
-void DccStart();                                  // Timer starten
-void DccTask(void*);                              // FreeRTOS-Task (Core 0)
-void SendeDCCPaket(byte* packet, int length);     // reiht Paket ein, kehrt sofort zurück
-
 #endif // DCC_H
-

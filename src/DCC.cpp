@@ -148,9 +148,9 @@ static bool baueBits(DccPaket& p, const byte* daten, int laenge, uint8_t wdh)
   return true;
 }
 
-// Gleicher Name wie vorher, reiht das Paket aber nur ein und kehrt sofort zurück.
+// Reiht ein Paket mit frei wählbarer Wiederholungszahl ein und kehrt sofort zurück.
 // Nur aus DccTask aufrufen (ein Schreiber!).
-void SendeDCCPaket(byte* packet, int length)
+void SendeDCCPaketWdh(byte* packet, int length, uint8_t wdh)
 {
   uint8_t h = head;
   uint8_t next = (h + 1) & (RING_SIZE - 1);
@@ -162,9 +162,20 @@ void SendeDCCPaket(byte* packet, int length)
     vTaskDelay(1);
   }
 
-  if (!baueBits(ring[h], packet, length, Wiederholungen)) return;
+  if (!baueBits(ring[h], packet, length, wdh)) return;
   __sync_synchronize();                                // erst Daten fertig schreiben ...
   head = next;                                         // ... dann der ISR zeigen
+}
+
+// Standard-Variante mit den Wiederholungen aus Defines.h
+void SendeDCCPaket(byte* packet, int length)
+{
+  SendeDCCPaketWdh(packet, length, Wiederholungen);
+}
+
+uint8_t DccPufferBelegt()
+{
+  return (uint8_t)((head - tail) & (RING_SIZE - 1));
 }
 
 void DccStart()
@@ -188,25 +199,24 @@ void DccStart()
 #endif
 }
 
-// Läuft auf Core 0: ersetzt den Inhalt des alten loop()
+// Läuft auf Core 0
 void DccTask(void*)
 {
-  unsigned long vergangeneMillis = 0;
   for (;;)
   {
-    if (lok1Neu || lok2Neu || weicheNeu)
+    if (progNeu)
     {
-      VerarbeiteNeueDaten();
+      VerarbeiteProgrammierung();       // hat Vorrang, ungestört von Fahrbefehlen
     }
-    else if (millis() - vergangeneMillis >= LETZTE_BEFEHLE_WIEDERHOLEN)
+
+    LokTabelleVerarbeite();             // neue Befehle senden, Refresh, aufräumen
+
+    int wAdr; bool wZ;
+    while (WeicheHole(wAdr, wZ))
     {
-      vergangeneMillis = millis();
-      WiederholeBefehle();
+      SendeWeichenFunktion(wAdr, wZ);
     }
-    if (relaisNeu)
-    {
-      SchalteRelais();
-    }
+
     vTaskDelay(1);
   }
 }
@@ -269,44 +279,6 @@ byte GeschwByteErstellen128(int speed, bool fahrtrichtung)
 }
 
 
-// Funktionsbyte für eine Funktionsgruppe
-// gruppe 1: F0-F4  (100D DDDD, F0 = Bit 4, F1-F4 = Bits 0-3)
-// gruppe 2: F5-F8  (1011 DDDD)
-// gruppe 3: F9-F12 (1010 DDDD)
-byte FunktionsByteErstellen(bool funktionen[], int gruppe)
-{
-  byte command = 0;
-
-  if (gruppe == 1)
-  {
-    command = 0b10000000;
-    if (funktionen[0]) command |= (1 << 4);
-    if (funktionen[1]) command |= (1 << 0);
-    if (funktionen[2]) command |= (1 << 1);
-    if (funktionen[3]) command |= (1 << 2);
-    if (funktionen[4]) command |= (1 << 3);
-  }
-  else if (gruppe == 2)
-  {
-    command = 0b10110000;
-    if (funktionen[5]) command |= (1 << 0);
-    if (funktionen[6]) command |= (1 << 1);
-    if (funktionen[7]) command |= (1 << 2);
-    if (funktionen[8]) command |= (1 << 3);
-  }
-  else
-  {
-    command = 0b10100000;
-    if (funktionen[9])  command |= (1 << 0);
-    if (funktionen[10]) command |= (1 << 1);
-    if (funktionen[11]) command |= (1 << 2);
-    if (funktionen[12]) command |= (1 << 3);
-  }
-
-  return command;
-}
-
-
 // Weichen-Paket (Ein-Byte-Version)
 // Adresse: Adresse des Zubehördecoders (z.B. 1 für Adresse 4)
 // Schaltzustand: 0 für Abzweig (links), 1 für Gerade (rechts)
@@ -335,8 +307,8 @@ byte berechneWeichenBytePaket(int adresse, bool schaltzustand, int byteNum)
 }
 
 
-// Geschwindigkeitsbefehl senden (28 oder 126 Stufen)
-void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen)
+// Geschwindigkeitsbefehl senden (28 oder 126 Stufen), speed -1 = Nothalt
+void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen, uint8_t wdh)
 {
   if (stufen >= 126)
   {
@@ -345,7 +317,7 @@ void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stu
     packet[1] = 0x3F;                                          // 126-Stufen-Befehl
     packet[2] = GeschwByteErstellen128(speed, fahrtrichtung);
     packet[3] = packet[0] ^ packet[1] ^ packet[2];
-    SendeDCCPaket(packet, 4);
+    SendeDCCPaketWdh(packet, 4, wdh);
   }
   else
   {
@@ -353,23 +325,61 @@ void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stu
     packet[0] = LokByteErstellen(lokAdresse);
     packet[1] = GeschwByteErstellen(speed, fahrtrichtung);
     packet[2] = packet[0] ^ packet[1];
-    SendeDCCPaket(packet, 3);
+    SendeDCCPaketWdh(packet, 3, wdh);
   }
 }
 
 
-// Funktionsbefehle senden: jede der drei Gruppen als eigenes Paket,
-// damit auch das Ausschalten einzelner Funktionen beim Decoder ankommt
-void SendeFunktion(int lokAdresse, bool funktionArray[])
+// Eine Funktionsgruppe senden. funk: Bit n = Funktion n
+//   gruppe 0: F0-F4   100D DDDD (F0 = Bit 4, F1-F4 = Bits 0-3)
+//   gruppe 1: F5-F8   1011 DDDD
+//   gruppe 2: F9-F12  1010 DDDD
+//   gruppe 3: F13-F20 0xDE + Datenbyte (F13 = Bit 0)
+//   gruppe 4: F21-F28 0xDF + Datenbyte (F21 = Bit 0)
+//   gruppe 5: F29-F36 0xD8 + Datenbyte (F29 = Bit 0)
+void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh)
 {
-  for (int gruppe = 1; gruppe <= 3; gruppe++)
+  byte packet[4];
+  int len;
+  packet[0] = LokByteErstellen(lokAdresse);
+
+  auto b = [&](int n) -> byte { return (byte)((funk >> n) & 1ULL); };
+
+  switch (gruppe)
   {
-    byte packet[3];
-    packet[0] = LokByteErstellen(lokAdresse);
-    packet[1] = FunktionsByteErstellen(funktionArray, gruppe);
-    packet[2] = packet[0] ^ packet[1];
-    SendeDCCPaket(packet, 3);
+    case 0:
+      packet[1] = 0x80 | (b(0) << 4) | b(1) | (b(2) << 1) | (b(3) << 2) | (b(4) << 3);
+      len = 3;
+      break;
+    case 1:
+      packet[1] = 0xB0 | b(5) | (b(6) << 1) | (b(7) << 2) | (b(8) << 3);
+      len = 3;
+      break;
+    case 2:
+      packet[1] = 0xA0 | b(9) | (b(10) << 1) | (b(11) << 2) | (b(12) << 3);
+      len = 3;
+      break;
+    case 3:
+      packet[1] = 0xDE;
+      packet[2] = (byte)((funk >> 13) & 0xFF);
+      len = 4;
+      break;
+    case 4:
+      packet[1] = 0xDF;
+      packet[2] = (byte)((funk >> 21) & 0xFF);
+      len = 4;
+      break;
+    default:
+      packet[1] = 0xD8;
+      packet[2] = (byte)((funk >> 29) & 0xFF);
+      len = 4;
+      break;
   }
+
+  byte x = 0;
+  for (int i = 0; i < len - 1; i++) x ^= packet[i];
+  packet[len - 1] = x;
+  SendeDCCPaketWdh(packet, len, wdh);
 }
 
 
@@ -383,50 +393,4 @@ void SendeWeichenFunktion(int weichenAdresse, bool zustand)
   packet[2] = packet[0] ^ packet[1];
 
   SendeDCCPaket(packet, 3);
-}
-
-
-// Gespeicherte Befehle erneut senden
-void WiederholeBefehle()
-{
-  if (lok1 > 0)                                   // erst senden, wenn die Lok bekannt ist
-  {
-    SendeGeschwindigkeit(lok1, speed1, richtung1, stufen1);
-    SendeFunktion(lok1, lok1Funktionen);
-  }
-  if (lok2 > 0)
-  {
-    SendeGeschwindigkeit(lok2, speed2, richtung2, stufen2);
-    SendeFunktion(lok2, lok2Funktionen);
-  }
-}
-
-
-// Neu empfangene Daten verarbeiten
-void VerarbeiteNeueDaten()
-{
-  if (lok1Neu)
-  {
-    lok1Neu = false;                              // Flag zuerst löschen, damit nichts verloren geht
-    SendeGeschwindigkeit(lok1, speed1, richtung1, stufen1);
-    SendeFunktion(lok1, lok1Funktionen);
-  }
-  if (lok2Neu)
-  {
-    lok2Neu = false;
-    SendeGeschwindigkeit(lok2, speed2, richtung2, stufen2);
-    SendeFunktion(lok2, lok2Funktionen);
-  }
-  if (weicheNeu)
-  {
-    weicheNeu = false;
-    if (weiche <= 127)
-    {
-      SendeWeichenFunktion(weiche, zustandWeiche);
-    }
-    else
-    {
-      // Methode für die Relais der Zentrale
-    }
-  }
 }
