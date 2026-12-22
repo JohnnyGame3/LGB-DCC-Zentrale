@@ -4,12 +4,15 @@
 
 // ---------------------------------------------------------------------------
 // Aufbau
-//  zustand[1..127]: dauerhafter Zustand JEDER Lok-Adresse (Speed, Richtung, F0-F32).
-//                   Bleibt erhalten, auch wenn die Lok nicht mehr aktiv aufgefrischt wird.
-//  aktiv[0..9]:     die Loks, die gerade zyklisch gesendet werden (max. MAX_AKTIV_LOKS).
-//                   Ein Eintrag entsteht bei jedem Befehl und verschwindet, wenn die Lok
-//                   steht und LOK_AKTIV_ZEIT_MS lang kein Befehl kam. Fahrende Loks fallen nie raus.
+//  zustand[]: Zustand der zuletzt benutzten Loks (Speed, Richtung, F0-F32), Adressen 1-10239.
+//             Eine kleine Tabelle statt eines Feldes für alle Adressen. Platz machen die Loks,
+//             die nicht aktiv sind, stehen und nichts mehr zu melden haben (die ältesten zuerst).
+//  aktiv[0..9]: die Loks, die gerade zyklisch gesendet werden (max. MAX_AKTIV_LOKS).
+//             Ein Eintrag entsteht bei jedem Befehl und verschwindet, wenn die Lok
+//             steht und LOK_AKTIV_ZEIT_MS lang kein Befehl kam. Fahrende Loks fallen nie raus.
 // ---------------------------------------------------------------------------
+
+#define MAX_ZUSTAENDE  48
 
 #define DIRTY_SPEED    0x01        // Geschwindigkeitspaket senden
 #define DIRTY_GRUPPE0  0x02        // Bits 1..6 = Funktionsgruppen 0..5
@@ -23,8 +26,10 @@
 
 struct LokZustand
 {
+  uint16_t adr;                    // 0 = Platz frei
   uint64_t funk;                   // Bit n = Funktion n
   uint64_t pubFunk;                // geänderte Funktionen, noch nicht per MQTT gemeldet
+  uint32_t zuletzt;                // letzter Zugriff (zum Verdrängen)
   uint8_t  speed;                  // 0 .. stufen
   uint8_t  stufen;                 // 28 oder 126
   uint8_t  pubFlags;
@@ -33,7 +38,7 @@ struct LokZustand
 
 struct AktivSlot
 {
-  uint8_t  adr;                    // 0 = frei
+  uint16_t adr;                    // 0 = frei
   uint8_t  dirty;
   uint32_t letzterBefehl;
   uint32_t naechsterRefresh;
@@ -45,7 +50,7 @@ struct WeichenBefehl
   bool    zustand;
 };
 
-static LokZustand zustand[128];
+static LokZustand zustand[MAX_ZUSTAENDE];
 static AktivSlot  aktiv[MAX_AKTIV_LOKS];
 static bool       nothaltAlle = false;
 static uint8_t    refreshCursor = 0;
@@ -84,20 +89,17 @@ struct Sperre
   ~Sperre() { xSemaphoreGive(mtx); }
 };
 
+static bool adrOk(int adr) { return adr >= 1 && adr <= LOK_ADR_MAX; }
+
 
 void LokTabelleInit()
 {
   mtx = xSemaphoreCreateMutex();
   weichenQueue = xQueueCreate(16, sizeof(WeichenBefehl));
 
-  for (int a = 0; a < 128; a++)
+  for (int i = 0; i < MAX_ZUSTAENDE; i++) zustand[i].adr = 0;
+  for (int a = 0; a < ZUBEHOER_ARRAY; a++)
   {
-    zustand[a].funk = 0;
-    zustand[a].pubFunk = 0;
-    zustand[a].speed = 0;
-    zustand[a].stufen = 28;
-    zustand[a].pubFlags = 0;
-    zustand[a].richtung = true;
     weicheZ[a] = false;
     weichePub[a] = false;
   }
@@ -106,9 +108,58 @@ void LokTabelleInit()
 
 
 // ---------------------------------------------------------------------------
+// Zustandstabelle (nur mit gehaltenem Mutex aufrufen)
+// ---------------------------------------------------------------------------
+static LokZustand* findeZustand(uint16_t adr)
+{
+  for (int i = 0; i < MAX_ZUSTAENDE; i++) if (zustand[i].adr == adr) return &zustand[i];
+  return nullptr;
+}
+
+static bool istAktiv(uint16_t adr)
+{
+  for (int i = 0; i < MAX_AKTIV_LOKS; i++) if (aktiv[i].adr == adr) return true;
+  return false;
+}
+
+// Vorhandenen Eintrag liefern oder neuen anlegen. Ist die Tabelle voll, wird die älteste Lok verdrängt, die
+// nicht aktiv ist, steht und nichts mehr per MQTT zu melden hat.
+static LokZustand* holeZustand(uint16_t adr, uint32_t jetzt)
+{
+  LokZustand* z = findeZustand(adr);
+  if (z) { z->zuletzt = jetzt; return z; }
+
+  LokZustand* ziel = nullptr;
+  for (int i = 0; i < MAX_ZUSTAENDE && !ziel; i++) if (zustand[i].adr == 0) ziel = &zustand[i];
+  if (!ziel)
+  {
+    uint32_t bestAlter = 0;
+    for (int i = 0; i < MAX_ZUSTAENDE; i++)
+    {
+      LokZustand& c = zustand[i];
+      if (istAktiv(c.adr) || c.speed != 0 || c.pubFlags || c.pubFunk) continue;
+      uint32_t alter = jetzt - c.zuletzt;
+      if (!ziel || alter > bestAlter) { ziel = &c; bestAlter = alter; }
+    }
+  }
+  if (!ziel) return nullptr;
+
+  ziel->adr = adr;
+  ziel->funk = 0;
+  ziel->pubFunk = 0;
+  ziel->zuletzt = jetzt;
+  ziel->speed = 0;
+  ziel->stufen = 28;
+  ziel->pubFlags = 0;
+  ziel->richtung = true;
+  return ziel;
+}
+
+
+// ---------------------------------------------------------------------------
 // Aktivierung (nur mit gehaltenem Mutex aufrufen)
 // ---------------------------------------------------------------------------
-static void initialisiereSlot(AktivSlot& s, uint8_t adr, uint32_t jetzt)
+static void initialisiereSlot(AktivSlot& s, uint16_t adr, uint32_t jetzt)
 {
   s.adr = adr;
   s.letzterBefehl = jetzt;
@@ -116,7 +167,7 @@ static void initialisiereSlot(AktivSlot& s, uint8_t adr, uint32_t jetzt)
   s.dirty = DIRTY_ALLES;           // neue Lok: kompletten Zustand senden
 }
 
-static AktivSlot* aktiviere(uint8_t adr, uint32_t jetzt)
+static AktivSlot* aktiviere(uint16_t adr, uint32_t jetzt)
 {
   for (int i = 0; i < MAX_AKTIV_LOKS; i++)               // schon aktiv?
   {
@@ -130,7 +181,8 @@ static AktivSlot* aktiviere(uint8_t adr, uint32_t jetzt)
   uint32_t bestAlter = 0;
   for (int i = 0; i < MAX_AKTIV_LOKS; i++)
   {
-    if (zustand[aktiv[i].adr].speed == 0)
+    LokZustand* zz = findeZustand(aktiv[i].adr);
+    if (!zz || zz->speed == 0)
     {
       uint32_t alter = jetzt - aktiv[i].letzterBefehl;
       if (best < 0 || alter > bestAlter) { best = i; bestAlter = alter; }
@@ -148,13 +200,16 @@ static AktivSlot* aktiviere(uint8_t adr, uint32_t jetzt)
 // ---------------------------------------------------------------------------
 static bool setzeFahr(int adr, int speed, int richtung, int stufen)
 {
-  if (adr < 1 || adr > 127) return false;
+  if (!adrOk(adr)) return false;
 
   Sperre s;
-  AktivSlot* sl = aktiviere(adr, millis());
+  uint32_t jetzt = millis();
+  LokZustand* zp = holeZustand(adr, jetzt);
+  if (!zp) return false;
+  AktivSlot* sl = aktiviere(adr, jetzt);
   if (!sl) return false;
 
-  LokZustand& z = zustand[adr];
+  LokZustand& z = *zp;
   bool geaendert = false;
 
   if (stufen != 0)
@@ -191,21 +246,26 @@ bool LokSetzeRichtung(int adr, bool vorwaerts) { return setzeFahr(adr, -1, vorwa
 
 void LokSetzeStufen(int adr, int stufen)
 {
-  if (adr < 1 || adr > 127) return;
+  if (!adrOk(adr)) return;
   Sperre s;
-  zustand[adr].stufen = (stufen >= 126) ? 126 : 28;
-  if (zustand[adr].speed > zustand[adr].stufen) zustand[adr].speed = zustand[adr].stufen;
+  LokZustand* z = holeZustand(adr, millis());
+  if (!z) return;
+  z->stufen = (stufen >= 126) ? 126 : 28;
+  if (z->speed > z->stufen) z->speed = z->stufen;
 }
 
 bool LokSetzeFunktion(int adr, int nr, bool an)
 {
-  if (adr < 1 || adr > 127 || nr < 0 || nr >= ANZAHL_FUNKTIONEN) return false;
+  if (!adrOk(adr) || nr < 0 || nr >= ANZAHL_FUNKTIONEN) return false;
 
   Sperre s;
-  AktivSlot* sl = aktiviere(adr, millis());
+  uint32_t jetzt = millis();
+  LokZustand* zp = holeZustand(adr, jetzt);
+  if (!zp) return false;
+  AktivSlot* sl = aktiviere(adr, jetzt);
   if (!sl) return false;
 
-  LokZustand& z = zustand[adr];
+  LokZustand& z = *zp;
   uint64_t m = 1ULL << nr;
   bool war = (z.funk & m) != 0;
   if (war != an)
@@ -219,13 +279,14 @@ bool LokSetzeFunktion(int adr, int nr, bool an)
 
 void LokNothalt(int adr)
 {
-  if (adr < 1 || adr > 127) return;
+  if (!adrOk(adr)) return;
 
   Sperre s;
-  LokZustand& z = zustand[adr];
-  if (z.speed != 0) { z.speed = 0; z.pubFlags |= PUB_SPEED; }
+  uint32_t jetzt = millis();
+  LokZustand* z = holeZustand(adr, jetzt);
+  if (z && z->speed != 0) { z->speed = 0; z->pubFlags |= PUB_SPEED; }
 
-  AktivSlot* sl = aktiviere(adr, millis());
+  AktivSlot* sl = aktiviere(adr, jetzt);
   if (sl) sl->dirty |= (DIRTY_NOTHALT | DIRTY_SPEED);
   else nothaltAlle = true;                 // kein Platz: lieber alle anhalten als keinen
 }
@@ -234,9 +295,9 @@ void LokNothaltAlle()
 {
   Sperre s;
   nothaltAlle = true;                      // Broadcast-Paket wird im DccTask gesendet
-  for (int a = 1; a < 128; a++)
+  for (int i = 0; i < MAX_ZUSTAENDE; i++)
   {
-    if (zustand[a].speed != 0) { zustand[a].speed = 0; zustand[a].pubFlags |= PUB_SPEED; }
+    if (zustand[i].adr && zustand[i].speed != 0) { zustand[i].speed = 0; zustand[i].pubFlags |= PUB_SPEED; }
   }
   for (int i = 0; i < MAX_AKTIV_LOKS; i++)
   {
@@ -250,21 +311,23 @@ void LokNothaltAlle()
 // ---------------------------------------------------------------------------
 void LokMarkiereAllesFuerMqtt(int adr)
 {
-  if (adr < 1 || adr > 127) return;
+  if (!adrOk(adr)) return;
   Sperre s;
-  zustand[adr].pubFlags = PUB_SPEED | PUB_RICHTUNG;
-  zustand[adr].pubFunk = (1ULL << ANZAHL_FUNKTIONEN) - 1ULL;
+  LokZustand* z = holeZustand(adr, millis());
+  if (!z) return;
+  z->pubFlags = PUB_SPEED | PUB_RICHTUNG;
+  z->pubFunk = (1ULL << ANZAHL_FUNKTIONEN) - 1ULL;
 }
 
 bool LokNaechsteAenderung(LokAenderung& out)
 {
   Sperre s;
-  for (int a = 1; a < 128; a++)
+  for (int i = 0; i < MAX_ZUSTAENDE; i++)
   {
-    LokZustand& z = zustand[a];
-    if (z.pubFlags || z.pubFunk)
+    LokZustand& z = zustand[i];
+    if (z.adr && (z.pubFlags || z.pubFunk))
     {
-      out.adr = a;
+      out.adr = z.adr;
       out.speedGeaendert = z.pubFlags & PUB_SPEED;
       out.richtungGeaendert = z.pubFlags & PUB_RICHTUNG;
       out.speed = z.speed;
@@ -335,7 +398,7 @@ bool WeicheNaechsteAenderung(int& adr, bool& zustandOut)
 // ---------------------------------------------------------------------------
 // DccTask: senden, auffrischen, aufräumen
 // ---------------------------------------------------------------------------
-static void sendeRefresh(uint8_t adr, uint8_t speed, bool richtung, uint8_t stufen, uint64_t funk)
+static void sendeRefresh(uint16_t adr, uint8_t speed, bool richtung, uint8_t stufen, uint64_t funk)
 {
   SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_REFRESH);
   for (int g = 0; g < ANZ_GRUPPEN; g++)
@@ -366,7 +429,8 @@ void LokTabelleVerarbeite()
   // 2. Neue / geänderte Befehle sofort senden
   for (int i = 0; i < MAX_AKTIV_LOKS; i++)
   {
-    uint8_t adr, dirty, speed, stufen;
+    uint16_t adr;
+    uint8_t dirty, speed, stufen;
     bool richtung;
     uint64_t funk;
     {
@@ -375,10 +439,11 @@ void LokTabelleVerarbeite()
       if (adr == 0) continue;
       dirty = aktiv[i].dirty;
       if (dirty == 0) continue;
+      LokZustand* zp = findeZustand(adr);
+      if (!zp) { aktiv[i].adr = 0; continue; }            // Zustand verloren: Eintrag verwerfen
       aktiv[i].dirty = 0;
       aktiv[i].naechsterRefresh = jetzt + REFRESH_AKTIV_MS;
-      const LokZustand& z = zustand[adr];
-      speed = z.speed; stufen = z.stufen; richtung = z.richtung; funk = z.funk;
+      speed = zp->speed; stufen = zp->stufen; richtung = zp->richtung; funk = zp->funk;
     }
 
     if (dirty & DIRTY_NOTHALT) SendeGeschwindigkeit(adr, -1, richtung, stufen, WDH_BEFEHL);
@@ -396,7 +461,8 @@ void LokTabelleVerarbeite()
     for (int n = 0; n < MAX_AKTIV_LOKS; n++)
     {
       int i = (refreshCursor + n) % MAX_AKTIV_LOKS;
-      uint8_t adr, speed, stufen;
+      uint16_t adr;
+      uint8_t speed, stufen;
       bool richtung;
       uint64_t funk;
       {
@@ -404,8 +470,9 @@ void LokTabelleVerarbeite()
         adr = aktiv[i].adr;
         if (adr == 0) continue;
         if ((int32_t)(jetzt - aktiv[i].naechsterRefresh) < 0) continue;
-        const LokZustand& z = zustand[adr];
-        speed = z.speed; stufen = z.stufen; richtung = z.richtung; funk = z.funk;
+        LokZustand* zp = findeZustand(adr);
+        if (!zp) { aktiv[i].adr = 0; continue; }
+        speed = zp->speed; stufen = zp->stufen; richtung = zp->richtung; funk = zp->funk;
         bool lebhaft = (speed > 0) || (jetzt - aktiv[i].letzterBefehl < 5000);
         aktiv[i].naechsterRefresh = jetzt + (lebhaft ? REFRESH_AKTIV_MS : REFRESH_RUHIG_MS);
       }
@@ -421,7 +488,8 @@ void LokTabelleVerarbeite()
     for (int i = 0; i < MAX_AKTIV_LOKS; i++)
     {
       if (aktiv[i].adr == 0) continue;
-      if (zustand[aktiv[i].adr].speed == 0 && (jetzt - aktiv[i].letzterBefehl) > LOK_AKTIV_ZEIT_MS)
+      LokZustand* zp = findeZustand(aktiv[i].adr);
+      if (!zp || (zp->speed == 0 && (jetzt - aktiv[i].letzterBefehl) > LOK_AKTIV_ZEIT_MS))
       {
         aktiv[i].adr = 0;
       }

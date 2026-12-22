@@ -223,12 +223,29 @@ void DccTask(void*)
 #pragma endregion
 
 
-// Funktion zum Erstellen des Adress-Bytes für die Lok
+// Funktion zum Erstellen des Adress-Bytes für die Lok (nur kurze Adressen 1-127, bleibt für alten Code erhalten)
 byte LokByteErstellen(int lokAdresse)
 {
   if (lokAdresse < 1) lokAdresse = 1;
   if (lokAdresse > 127) lokAdresse = 127;
   return (lokAdresse & 0b01111111);
+}
+
+// Adressbytes einer Lok: kurze Adresse 1-127 = 1 Byte, lange Adresse 128-10239 = 2 Bytes
+// (erstes Byte 11AAAAAA mit den oberen 6 Adressbits, zweites Byte die unteren 8 Bit).
+// Rückgabe: Anzahl der Bytes (1 oder 2)
+int LokAdressBytes(int adr, byte* out)
+{
+  if (adr < 1) adr = 1;
+  if (adr > 10239) adr = 10239;
+  if (adr <= 127)
+  {
+    out[0] = (byte)adr;
+    return 1;
+  }
+  out[0] = (byte)(0xC0 | (adr >> 8));
+  out[1] = (byte)(adr & 0xFF);
+  return 2;
 }
 
 
@@ -307,26 +324,24 @@ byte berechneWeichenBytePaket(int adresse, bool schaltzustand, int byteNum)
 }
 
 
-// Geschwindigkeitsbefehl senden (28 oder 126 Stufen), speed -1 = Nothalt
+// Geschwindigkeitsbefehl senden (28 oder 126 Stufen), speed -1 = Nothalt. Adressen 1-10239 (kurz oder lang)
 void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen, uint8_t wdh)
 {
+  byte packet[6];
+  int n = LokAdressBytes(lokAdresse, packet);
   if (stufen >= 126)
   {
-    byte packet[4];
-    packet[0] = LokByteErstellen(lokAdresse);
-    packet[1] = 0x3F;                                          // 126-Stufen-Befehl
-    packet[2] = GeschwByteErstellen128(speed, fahrtrichtung);
-    packet[3] = packet[0] ^ packet[1] ^ packet[2];
-    SendeDCCPaketWdh(packet, 4, wdh);
+    packet[n++] = 0x3F;                                        // 126-Stufen-Befehl
+    packet[n++] = GeschwByteErstellen128(speed, fahrtrichtung);
   }
   else
   {
-    byte packet[3];
-    packet[0] = LokByteErstellen(lokAdresse);
-    packet[1] = GeschwByteErstellen(speed, fahrtrichtung);
-    packet[2] = packet[0] ^ packet[1];
-    SendeDCCPaketWdh(packet, 3, wdh);
+    packet[n++] = GeschwByteErstellen(speed, fahrtrichtung);
   }
+  byte x = 0;
+  for (int i = 0; i < n; i++) x ^= packet[i];
+  packet[n++] = x;
+  SendeDCCPaketWdh(packet, n, wdh);
 }
 
 
@@ -339,47 +354,40 @@ void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stu
 //   gruppe 5: F29-F36 0xD8 + Datenbyte (F29 = Bit 0)
 void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh)
 {
-  byte packet[4];
-  int len;
-  packet[0] = LokByteErstellen(lokAdresse);
+  byte packet[6];
+  int n = LokAdressBytes(lokAdresse, packet);
 
-  auto b = [&](int n) -> byte { return (byte)((funk >> n) & 1ULL); };
+  auto b = [&](int k) -> byte { return (byte)((funk >> k) & 1ULL); };
 
   switch (gruppe)
   {
     case 0:
-      packet[1] = 0x80 | (b(0) << 4) | b(1) | (b(2) << 1) | (b(3) << 2) | (b(4) << 3);
-      len = 3;
+      packet[n++] = 0x80 | (b(0) << 4) | b(1) | (b(2) << 1) | (b(3) << 2) | (b(4) << 3);
       break;
     case 1:
-      packet[1] = 0xB0 | b(5) | (b(6) << 1) | (b(7) << 2) | (b(8) << 3);
-      len = 3;
+      packet[n++] = 0xB0 | b(5) | (b(6) << 1) | (b(7) << 2) | (b(8) << 3);
       break;
     case 2:
-      packet[1] = 0xA0 | b(9) | (b(10) << 1) | (b(11) << 2) | (b(12) << 3);
-      len = 3;
+      packet[n++] = 0xA0 | b(9) | (b(10) << 1) | (b(11) << 2) | (b(12) << 3);
       break;
     case 3:
-      packet[1] = 0xDE;
-      packet[2] = (byte)((funk >> 13) & 0xFF);
-      len = 4;
+      packet[n++] = 0xDE;
+      packet[n++] = (byte)((funk >> 13) & 0xFF);
       break;
     case 4:
-      packet[1] = 0xDF;
-      packet[2] = (byte)((funk >> 21) & 0xFF);
-      len = 4;
+      packet[n++] = 0xDF;
+      packet[n++] = (byte)((funk >> 21) & 0xFF);
       break;
     default:
-      packet[1] = 0xD8;
-      packet[2] = (byte)((funk >> 29) & 0xFF);
-      len = 4;
+      packet[n++] = 0xD8;
+      packet[n++] = (byte)((funk >> 29) & 0xFF);
       break;
   }
 
   byte x = 0;
-  for (int i = 0; i < len - 1; i++) x ^= packet[i];
-  packet[len - 1] = x;
-  SendeDCCPaketWdh(packet, len, wdh);
+  for (int i = 0; i < n; i++) x ^= packet[i];
+  packet[n++] = x;
+  SendeDCCPaketWdh(packet, n, wdh);
 }
 
 

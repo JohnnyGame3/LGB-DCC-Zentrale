@@ -3,10 +3,12 @@
 
 #include <Arduino.h>
 
+#define LOK_ADR_MAX 10239      // höchste lange Lok-Adresse (1-127 kurz, 128-10239 lang)
+
 // Änderung eines Lok-Zustands, die noch per MQTT gemeldet werden muss
 struct LokAenderung
 {
-  uint8_t  adr;
+  uint16_t adr;
   bool     speedGeaendert;
   bool     richtungGeaendert;
   uint8_t  speed;

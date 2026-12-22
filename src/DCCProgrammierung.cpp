@@ -54,26 +54,28 @@ void SendeRuecksetzBefehl(uint8_t wdh)
 // Betriebsmodus (POM): [Adresse] [1110 CCVV] [CV low] [Daten] [XOR]
 //   CC = 11 Byte schreiben, CC = 10 Bit schreiben
 // ---------------------------------------------------------------------------
+// Gemeinsamer Aufbau: [Adressbytes] [Befehl] [CV low] [Daten] [XOR]. Lange Adresse = 2 Adressbytes.
+static void sendePom(int lokAdresse, byte befehl, byte cvLow, byte daten)
+{
+  byte packet[7];
+  int n = LokAdressBytes(lokAdresse, packet);
+  packet[n++] = befehl;
+  packet[n++] = cvLow;
+  packet[n++] = daten;
+  byte x = 0;
+  for (int i = 0; i < n; i++) x ^= packet[i];
+  packet[n++] = x;
+  SendeDCCPaketWdh(packet, n, POM_WDH);
+}
+
 void SendeCVSchreibenBetrieb(int lokAdresse, int cv, int wert)
 {
-  byte packet[5];
-  packet[0] = LokByteErstellen(lokAdresse);
-  packet[1] = 0b11101100 | CVHighBitsErstellen(cv);
-  packet[2] = CVByteErstellen(cv);
-  packet[3] = CVWertByteErstellen(wert);
-  packet[4] = packet[0] ^ packet[1] ^ packet[2] ^ packet[3];
-  SendeDCCPaketWdh(packet, 5, POM_WDH);
+  sendePom(lokAdresse, 0b11101100 | CVHighBitsErstellen(cv), CVByteErstellen(cv), CVWertByteErstellen(wert));
 }
 
 void SendeCVBitBetrieb(int lokAdresse, int cv, int bit, bool wert)
 {
-  byte packet[5];
-  packet[0] = LokByteErstellen(lokAdresse);
-  packet[1] = 0b11101000 | CVHighBitsErstellen(cv);
-  packet[2] = CVByteErstellen(cv);
-  packet[3] = BitByteErstellen(bit, wert);
-  packet[4] = packet[0] ^ packet[1] ^ packet[2] ^ packet[3];
-  SendeDCCPaketWdh(packet, 5, POM_WDH);
+  sendePom(lokAdresse, 0b11101000 | CVHighBitsErstellen(cv), CVByteErstellen(cv), BitByteErstellen(bit, wert));
 }
 
 
@@ -125,9 +127,33 @@ bool ProgrammiereLokAdresse(bool service, int lokAdresseAlt, int neueAdresse)
   }
   else
   {
-    if (lokAdresseAlt < 1 || lokAdresseAlt > 127) return false;
+    if (lokAdresseAlt < 1 || lokAdresseAlt > 10239) return false;
     SendeCVBitBetrieb(lokAdresseAlt, 29, 5, false);          // noch unter der alten Adresse
     SendeCVSchreibenBetrieb(lokAdresseAlt, 1, neueAdresse);
+  }
+  return true;
+}
+
+// Lange Adresse (128-10239): CV17 = 192 + (Adresse / 256), CV18 = Adresse mod 256, danach in CV29 Bit 5 setzen.
+// Diese Reihenfolge verlangt auch der Decoder (erst CV17, dann CV18, zuletzt CV29).
+bool ProgrammiereLangeAdresse(bool service, int lokAdresseAlt, int neueAdresse)
+{
+  if (neueAdresse < 128 || neueAdresse > 10239) return false;
+  int cv17 = 192 + (neueAdresse >> 8);
+  int cv18 = neueAdresse & 0xFF;
+
+  if (service)
+  {
+    SendeCVSchreibenService(17, cv17);
+    SendeCVSchreibenService(18, cv18);
+    SendeCVBitService(29, 5, true);
+  }
+  else
+  {
+    if (lokAdresseAlt < 1 || lokAdresseAlt > 10239) return false;
+    SendeCVSchreibenBetrieb(lokAdresseAlt, 17, cv17);
+    SendeCVSchreibenBetrieb(lokAdresseAlt, 18, cv18);
+    SendeCVBitBetrieb(lokAdresseAlt, 29, 5, true);           // noch unter der alten Adresse
   }
   return true;
 }
@@ -148,7 +174,7 @@ bool ProgrammiereCV(bool service, int lokAdresse, int cv, int wert)
   }
   else
   {
-    if (lokAdresse < 1 || lokAdresse > 127) return false;
+    if (lokAdresse < 1 || lokAdresse > 10239) return false;
     SendeCVSchreibenBetrieb(lokAdresse, cv, wert);
   }
   return true;
@@ -156,10 +182,11 @@ bool ProgrammiereCV(bool service, int lokAdresse, int cv, int wert)
 
 
 // ---------------------------------------------------------------------------
-// Auftrag aus ESP-NOW abarbeiten (läuft im DccTask)
+// Auftrag aus ESP-NOW oder MQTT abarbeiten (läuft im DccTask)
 //   aktion 1 = Lok-Adresse (wert = neue Adresse)
 //   aktion 2 = Anfahrspannung (wert = 0-255)
 //   aktion 3 = beliebige CV (cv, wert)
+//   aktion 4 = lange Adresse (wert = neue Adresse 128-10239)
 // ---------------------------------------------------------------------------
 void VerarbeiteProgrammierung()
 {
@@ -176,6 +203,7 @@ void VerarbeiteProgrammierung()
     case 1: ProgrammiereLokAdresse(service, lok, wert);   break;
     case 2: ProgrammiereAnfahrspannung(service, lok, wert); break;
     case 3: ProgrammiereCV(service, lok, cv, wert);       break;
+    case 4: ProgrammiereLangeAdresse(service, lok, wert); break;
     default: break;
   }
 }

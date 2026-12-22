@@ -31,7 +31,8 @@ void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh
 void SendeWeichenFunktion(int weichenAdresse, bool zustand);
 
 // Erstellte Bytes
-byte LokByteErstellen(int lokAdresse);
+byte LokByteErstellen(int lokAdresse);                       // nur kurze Adressen
+int  LokAdressBytes(int adr, byte* out);                     // 1 oder 2 Adressbytes (kurz oder lang), Rückgabe = Anzahl
 byte GeschwByteErstellen(int speed, bool fahrtrichtung);      // 28 Stufen
 byte GeschwByteErstellen128(int speed, bool fahrtrichtung);   // 126 Stufen
 byte berechneWeichenBytePaket(int adresse, bool schaltzustand, int byteNum);

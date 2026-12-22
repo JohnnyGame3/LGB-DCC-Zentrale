@@ -26,7 +26,7 @@
 #define TASTER_ZEIT_MS  600        // so lange bleibt eine Funktion nach einem Tasterdruck an
 
 struct LokFunktion { uint8_t nr; uint8_t taster; char name[24]; };
-struct LokKonfig   { uint8_t adr; uint8_t stufen; uint8_t nF; char name[32]; LokFunktion f[ANZAHL_FUNKTIONEN]; };
+struct LokKonfig   { uint16_t adr; uint8_t stufen; uint8_t nF; char name[32]; LokFunktion f[ANZAHL_FUNKTIONEN]; };
 
 static LokKonfig loks[MAX_HA_LOKS];
 static int anzLoks = 0;
@@ -37,7 +37,7 @@ static PubSubClient mqtt(wifiClient);
 static int8_t weicheStand[ZUBEHOER_ARRAY];  // -1 = unbekannt, 0 = Abzweig, 1 = gerade (logischer Zustand)
 static bool   weichenGeladen = false;
 
-struct Impuls { uint8_t adr; uint8_t nr; uint32_t ende; bool aktiv; };
+struct Impuls { uint16_t adr; uint8_t nr; uint32_t ende; bool aktiv; };
 static Impuls impulse[MAX_IMPULSE];
 
 
@@ -65,7 +65,7 @@ static void entferneLok(int adr)
 static bool parseLok(JsonVariantConst v, LokKonfig& k)
 {
   int adr = v["adr"] | 0;
-  if (adr < 1 || adr > 127) return false;
+  if (adr < 1 || adr > LOK_ADR_MAX) return false;
 
   memset(&k, 0, sizeof(k));
   k.adr = adr;
@@ -163,7 +163,7 @@ static void startImpuls(int adr, int nr)
     if (!impulse[i].aktiv && frei < 0) frei = i;
   }
   if (frei < 0) { LokSetzeFunktion(adr, nr, false); return; }
-  impulse[frei] = { (uint8_t)adr, (uint8_t)nr, millis() + TASTER_ZEIT_MS, true };
+  impulse[frei] = { (uint16_t)adr, (uint8_t)nr, millis() + TASTER_ZEIT_MS, true };
 }
 
 static void pruefeImpulse()

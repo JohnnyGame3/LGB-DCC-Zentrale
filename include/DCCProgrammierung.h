@@ -23,6 +23,7 @@ void SendeCVBitService(int cv, int bit, bool wert);
 // service = false: Betriebsmodus (Lok muss unter lokAdresse ansprechbar sein)
 // service = true : Programmiergleis (nur die eine Lok darf am Gleis stehen!)
 bool ProgrammiereLokAdresse(bool service, int lokAdresseAlt, int neueAdresse);   // CV1 (Kurzadresse 1-127)
+bool ProgrammiereLangeAdresse(bool service, int lokAdresseAlt, int neueAdresse);  // CV17, CV18, CV29 Bit 5 (128-10239)
 bool ProgrammiereAnfahrspannung(bool service, int lokAdresse, int wert);         // CV2 (0-255)
 bool ProgrammiereCV(bool service, int lokAdresse, int cv, int wert);             // beliebige CV
 
