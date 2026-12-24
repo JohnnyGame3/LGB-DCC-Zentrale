@@ -26,7 +26,7 @@ bool LokSetzeGeschwindigkeit(int adr, int speed, bool vorwaerts, int stufen);   
 bool LokSetzeSpeed(int adr, int speed);                                         // nur Geschwindigkeit (HA)
 bool LokSetzeRichtung(int adr, bool vorwaerts);                                 // nur Richtung (HA)
 bool LokSetzeFunktion(int adr, int nr, bool an);                                // F0 bis F68
-void LokSetzeStufen(int adr, int stufen);                                       // 28 oder 126, ohne Aktivierung
+void LokSetzeStufen(int adr, int stufen);                                       // 14, 28 oder 126, ohne Aktivierung
 void LokNothalt(int adr);
 void LokNothaltAlle();
 
@@ -39,7 +39,8 @@ bool LokNaechsteAenderung(LokAenderung& out);
 
 // Weichen (thread-sichere Warteschlange, gesendet wird im DccTask)
 bool WeicheEinreihen(int adr, bool zustand);
-bool WeicheHole(int& adr, bool& zustand);                 // nur DccTask
+bool SignalEinreihen(int adr, int begriff);               // erweitertes Zubehörformat, Begriff 0-255
+bool WeicheHole(int& adr, int& wert, bool& signal);       // nur DccTask, signal = Signalbegriff
 bool WeicheNaechsteAenderung(int& adr, bool& zustand);    // nur MQTT-Task
 
 // Nur DccTask: geänderte Befehle senden, Refresh, aufräumen

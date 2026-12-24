@@ -41,7 +41,12 @@ const unsigned long RELAI_AKTIV_ZEIT = 2000;
 const int RELAIS_ADR_MIN = 129;
 const int RELAIS_ADR_MAX = 132;
 const int ANZ_RELAIS = 4;                               // passt zu geradePins[] / geschaltenPins[]
-const int ZUBEHOER_ARRAY = 136;                         // Zustandsfelder für Adressen 0..135
+
+// Fahrstufen auf die erlaubten Werte 14, 28 oder 126 bringen
+inline uint8_t normStufen(int s) { return s >= 126 ? 126 : (s == 14 ? 14 : 28); }
+
+const int ZUBEHOER_ADR_MAX = 2044;                      // höchste DCC-Zubehöradresse (RCN-213), 129-132 bleiben die Relais
+const int ZUBEHOER_ARRAY = ZUBEHOER_ADR_MAX + 1;        // Zustandsfelder für Adressen 0..2044
 
 // ---------------------------------------------------------------------------
 // Optionale Hardware. false = nicht angeschlossen, alles läuft wie bisher.

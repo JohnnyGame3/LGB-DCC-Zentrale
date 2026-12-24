@@ -31,7 +31,7 @@ struct LokZustand
   FunkBits pubFunk;                // geänderte Funktionen, noch nicht per MQTT gemeldet
   uint32_t zuletzt;                // letzter Zugriff (zum Verdrängen)
   uint8_t  speed;                  // 0 .. stufen
-  uint8_t  stufen;                 // 28 oder 126
+  uint8_t  stufen;                 // 14, 28 oder 126
   uint8_t  pubFlags;
   bool     richtung;               // true = vorwärts
 };
@@ -46,8 +46,9 @@ struct AktivSlot
 
 struct WeichenBefehl
 {
-  uint8_t adr;
-  bool    zustand;
+  uint16_t adr;
+  uint8_t  wert;       // Weiche: 0/1, Signal: Begriff 0-255
+  bool     signal;     // true = erweitertes Zubehörformat
 };
 
 static LokZustand zustand[MAX_ZUSTAENDE];
@@ -215,7 +216,7 @@ static bool setzeFahr(int adr, int speed, int richtung, int stufen)
 
   if (stufen != 0)
   {
-    uint8_t st = (stufen >= 126) ? 126 : 28;
+    uint8_t st = normStufen(stufen);
     if (z.stufen != st)
     {
       z.stufen = st;
@@ -251,7 +252,7 @@ void LokSetzeStufen(int adr, int stufen)
   Sperre s;
   LokZustand* z = holeZustand(adr, millis());
   if (!z) return;
-  z->stufen = (stufen >= 126) ? 126 : 28;
+  z->stufen = normStufen(stufen);
   if (z->speed > z->stufen) z->speed = z->stufen;
 }
 
@@ -272,6 +273,7 @@ bool LokSetzeFunktion(int adr, int nr, bool an)
     z.funk.set(nr, an);
     z.pubFunk.set(nr);
     sl->dirty |= (DIRTY_GRUPPE0 << gruppeVon(nr));
+    if (nr == 0 && z.stufen == 14) sl->dirty |= DIRTY_SPEED;   // Licht steckt auch im Fahrbefehl
   }
   return true;
 }
@@ -355,12 +357,12 @@ bool LokNaechsteAenderung(LokAenderung& out)
 // ---------------------------------------------------------------------------
 // Weichen
 // ---------------------------------------------------------------------------
-// zustandNeu = true heißt "gerade" bzw. "Fahrt". Adressen 0-127: DCC-Zubehördecoder,
-// 129-132: direkt an der Zentrale angeschlossene Ausgänge (kurzer Impuls auf die jeweilige Spule)
+// zustandNeu = true heißt "gerade" bzw. "Fahrt". Adressen 1-2044: DCC-Zubehördecoder,
+// Ausnahme 129-132: direkt an der Zentrale angeschlossene Ausgänge (kurzer Impuls auf die jeweilige Spule)
 bool WeicheEinreihen(int adr, bool zustandNeu)
 {
   bool relais = (adr >= RELAIS_ADR_MIN && adr <= RELAIS_ADR_MAX);
-  if (!relais && (adr < 0 || adr > 127)) return false;
+  if (!relais && (adr < 1 || adr > ZUBEHOER_ADR_MAX)) return false;
 
   if (relais)
   {
@@ -368,7 +370,7 @@ bool WeicheEinreihen(int adr, bool zustandNeu)
   }
   else
   {
-    WeichenBefehl b = { (uint8_t)adr, zustandNeu };
+    WeichenBefehl b = { (uint16_t)adr, (uint8_t)zustandNeu, false };
     if (xQueueSend(weichenQueue, &b, 0) != pdTRUE) return false;
   }
 
@@ -378,12 +380,21 @@ bool WeicheEinreihen(int adr, bool zustandNeu)
   return true;
 }
 
-bool WeicheHole(int& adr, bool& zustandOut)
+bool SignalEinreihen(int adr, int begriff)
+{
+  if (adr < 1 || adr > ZUBEHOER_ADR_MAX || begriff < 0 || begriff > 255) return false;
+  if (adr >= RELAIS_ADR_MIN && adr <= RELAIS_ADR_MAX) return false;     // Relais kennen keine Signalbegriffe
+  WeichenBefehl b = { (uint16_t)adr, (uint8_t)begriff, true };
+  return xQueueSend(weichenQueue, &b, 0) == pdTRUE;
+}
+
+bool WeicheHole(int& adr, int& wert, bool& signal)
 {
   WeichenBefehl b;
   if (xQueueReceive(weichenQueue, &b, 0) != pdTRUE) return false;
   adr = b.adr;
-  zustandOut = b.zustand;
+  wert = b.wert;
+  signal = b.signal;
   return true;
 }
 
@@ -409,7 +420,7 @@ bool WeicheNaechsteAenderung(int& adr, bool& zustandOut)
 // ---------------------------------------------------------------------------
 static void sendeRefresh(uint16_t adr, uint8_t speed, bool richtung, uint8_t stufen, const FunkBits& funk)
 {
-  SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_REFRESH);
+  SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_REFRESH, funk.test(0));
   for (int g = 0; g < ANZ_GRUPPEN; g++)
   {
     if (gruppeAktiv(funk, g)) SendeFunktionsGruppe(adr, funk, g, WDH_REFRESH);   // nur Gruppen mit aktiven Funktionen
@@ -456,8 +467,8 @@ void LokTabelleVerarbeite()
       speed = zp->speed; stufen = zp->stufen; richtung = zp->richtung; funk = zp->funk;
     }
 
-    if (dirty & DIRTY_NOTHALT) SendeGeschwindigkeit(adr, -1, richtung, stufen, WDH_BEFEHL);
-    if (dirty & DIRTY_SPEED)   SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_BEFEHL);
+    if (dirty & DIRTY_NOTHALT) SendeGeschwindigkeit(adr, -1, richtung, stufen, WDH_BEFEHL, funk.test(0));
+    if (dirty & DIRTY_SPEED)   SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_BEFEHL, funk.test(0));
     for (int g = 0; g < ANZ_GRUPPEN; g++)
     {
       if (dirty & (DIRTY_GRUPPE0 << g)) SendeFunktionsGruppe(adr, funk, g, WDH_BEFEHL);

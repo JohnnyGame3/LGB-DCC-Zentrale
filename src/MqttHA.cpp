@@ -24,7 +24,7 @@
 //   dcc/lok/<adr>/speed | richtung | fan | f/<n> | zustand     dcc/weiche/<adr>     dcc/weichen    dcc/status
 // Home Assistant -> Zentrale:
 //   dcc/lok/<adr>/speed/set | richtung/set | fan/set | f/<n>/set | f/<n>/press | nothalt
-//   dcc/weiche/<adr>/set    dcc/nothalt_alle    dcc/prog/set
+//   dcc/weiche/<adr>/set    dcc/signal/<adr>/set    dcc/nothalt_alle    dcc/prog/set
 #define T "dcc"
 
 #define MAX_HA_LOKS     20
@@ -75,7 +75,7 @@ static bool parseLok(JsonVariantConst v, LokKonfig& k)
   k.adr = adr;
   const char* n = v["name"] | "";
   if (n[0]) strlcpy(k.name, n, sizeof(k.name)); else snprintf(k.name, sizeof(k.name), "Lok %d", adr);
-  k.stufen = ((v["stufen"] | 28) >= 126) ? 126 : 28;
+  k.stufen = normStufen(v["stufen"] | 28);
 
   JsonArrayConst fa = v["f"].as<JsonArrayConst>();
   for (JsonVariantConst e : fa)
@@ -488,12 +488,13 @@ static void publiziereAenderung(const LokAenderung& a)
 
 static void publiziereWeichen()
 {
-  static char js[1400];
+  static char js[4096];                // reicht für rund 400 geschaltete Adressen
   int n = snprintf(js, sizeof(js), "{\"dcc_weichen\":true,\"w\":{");
   bool erste = true;
   for (int a = 0; a < ZUBEHOER_ARRAY; a++)
   {
     if (weicheStand[a] < 0) continue;
+    if (n > (int)sizeof(js) - 64) break;
     n += snprintf(js + n, sizeof(js) - n, "%s\"%d\":%d", erste ? "" : ",", a, weicheStand[a]);
     erste = false;
   }
@@ -570,6 +571,14 @@ static void mqttCallback(char* topic, byte* payload, unsigned int len)
   {
     WeicheEinreihen(atoi(p[2]), an);                        // AN = gerade
   }
+  else if (strcmp(p[1], "signal") == 0 && n == 4 && strcmp(p[3], "set") == 0)
+  {
+    int adr = atoi(p[2]);                                   // Nutzlast = Signalbegriff 0-255
+    if (len > 0 && isdigit((unsigned char)buf[0]) && SignalEinreihen(adr, atoi(buf)))
+    {
+      mqtt.publish((String(T "/signal/") + adr).c_str(), String(atoi(buf)).c_str(), true);
+    }
+  }
   else if (strcmp(p[1], "funk") == 0 && n == 3)
   {
     FunkSetze(an);
@@ -583,7 +592,14 @@ static void mqttCallback(char* topic, byte* payload, unsigned int len)
     JsonDocument doc;
     if (!deserializeJson(doc, buf))
     {
-      ProgAuftrag a = { doc["id"] | 0U, doc["aktion"], doc["modus"], doc["lok"], doc["cv"], doc["wert"] };
+      static ProgAuftrag a;
+      a = { doc["id"] | 0U, doc["aktion"], doc["modus"], doc["lok"], doc["cv"], doc["wert"] };
+      for (JsonPair p : doc["cvs"].as<JsonObject>())       // {"3":10,"4":8}
+      {
+        if (a.anzahl >= PROG_CV_MAX) break;
+        a.nr[a.anzahl] = atoi(p.key().c_str());
+        a.daten[a.anzahl++] = p.value().as<int>();
+      }
       ProgEinreihen(a);
     }
   }
@@ -610,6 +626,7 @@ static bool verbindeMqtt()
   mqtt.subscribe(T "/lok/+/f/+/press");
   mqtt.subscribe(T "/lok/+/nothalt");
   mqtt.subscribe(T "/weiche/+/set");
+  mqtt.subscribe(T "/signal/+/set");
   mqtt.subscribe(T "/nothalt_alle");
   mqtt.subscribe(T "/funk/set");
   mqtt.subscribe(T "/prog/set");
@@ -680,7 +697,7 @@ static void mqttTask(void*)
       mqtt.publish(T "/funk", funkAlt ? "ON" : "OFF", true);
     }
 
-    ProgErgebnis e;
+    static ProgErgebnis e;
     if (ProgHoleErgebnis(e))
     {
       JsonDocument d;
@@ -690,7 +707,8 @@ static void mqttTask(void*)
       d["cv"] = e.cv;
       d["wert"] = e.wert;
       d["text"] = e.text;
-      char out[256];
+      for (uint8_t i = 0; i < e.anzahl; i++) d["cvs"][String(e.nr[i])] = e.daten[i];
+      static char out[1024];
       serializeJson(d, out, sizeof(out));
       mqtt.publish(T "/prog/status", out, true);
     }

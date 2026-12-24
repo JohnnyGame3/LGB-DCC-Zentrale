@@ -218,10 +218,11 @@ void DccTask(void*)
 
     LokTabelleVerarbeite();             // neue Befehle senden, Refresh, aufräumen
 
-    int wAdr; bool wZ;
-    while (WeicheHole(wAdr, wZ))
+    int wAdr, wWert; bool wSignal;
+    while (WeicheHole(wAdr, wWert, wSignal))
     {
-      SendeWeichenFunktion(wAdr, wZ);
+      if (wSignal) SendeSignalBegriff(wAdr, wWert);
+      else         SendeWeichenFunktion(wAdr, wWert != 0);
     }
 
     vTaskDelay(1);
@@ -245,6 +246,21 @@ int LokAdressBytes(int adr, byte* out)
   out[0] = (byte)(0xC0 | (adr >> 8));
   out[1] = (byte)(adr & 0xFF);
   return 2;
+}
+
+
+// Befehls-Byte für 14 Fahrstufen: 01DLSSSS, L = Licht (F0), SSSS: 0 = Halt, 1 = Not-Halt, 2..15 = Stufe 1..14
+byte GeschwByteErstellen14(int speed, bool fahrtrichtung, bool licht)
+{
+  byte command = 0b01000000;
+  if (fahrtrichtung) command |= 0b00100000;
+  if (licht)         command |= 0b00010000;
+
+  if (speed == -1) return command | 0x01;   // Not-Halt
+  if (speed <= 0)  return command;          // Halt
+  if (speed > 14) speed = 14;
+
+  return command | (byte)(speed + 1);
 }
 
 
@@ -323,8 +339,8 @@ byte berechneWeichenBytePaket(int adresse, bool schaltzustand, int byteNum)
 }
 
 
-// Geschwindigkeitsbefehl senden (28 oder 126 Stufen), speed -1 = Nothalt. Adressen 1-10239 (kurz oder lang)
-void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen, uint8_t wdh)
+// Geschwindigkeitsbefehl senden (14, 28 oder 126 Stufen), speed -1 = Nothalt. Adressen 1-10239 (kurz oder lang)
+void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen, uint8_t wdh, bool licht)
 {
   byte packet[6];
   int n = LokAdressBytes(lokAdresse, packet);
@@ -332,6 +348,10 @@ void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stu
   {
     packet[n++] = 0x3F;                                        // 126-Stufen-Befehl
     packet[n++] = GeschwByteErstellen128(speed, fahrtrichtung);
+  }
+  else if (stufen == 14)
+  {
+    packet[n++] = GeschwByteErstellen14(speed, fahrtrichtung, licht);
   }
   else
   {
@@ -394,6 +414,26 @@ void SendeFunktionsGruppe(int lokAdresse, const FunkBits& funk, int gruppe, uint
   for (int i = 0; i < n; i++) x ^= packet[i];
   packet[n++] = x;
   SendeDCCPaketWdh(packet, n, wdh);
+}
+
+
+// Erweitertes Zubehörformat: [10AAAAAA] [0AAA0AA1] - gleiche Adresslage wie bei Weichen
+void SignalAdressBytes(int adr, byte* out)
+{
+  int a = (adr + 3) & 0x7FF;
+  out[0] = 0x80 | ((a >> 2) & 0x3F);
+  out[1] = (((~a >> 8) & 0x07) << 4) | ((a & 0x03) << 1) | 0x01;
+}
+
+
+// Signalbegriff senden: [Adresse 2 Bytes] [Begriff] [XOR]
+void SendeSignalBegriff(int adresse, int begriff)
+{
+  byte packet[4];
+  SignalAdressBytes(adresse, packet);
+  packet[2] = (byte)begriff;
+  packet[3] = packet[0] ^ packet[1] ^ packet[2];
+  SendeDCCPaket(packet, 4);
 }
 
 

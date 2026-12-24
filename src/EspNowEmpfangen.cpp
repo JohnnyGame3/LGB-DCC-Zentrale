@@ -13,12 +13,6 @@
 #define ESPNOW_MAX_LEN 250
 static char jsonPuffer[ESPNOW_MAX_LEN + 1];
 
-// Stufen auf erlaubte Werte begrenzen: alles ab 126 -> 126, sonst 28
-static int pruefeStufen(int s)
-{
-  return (s >= 126) ? 126 : 28;
-}
-
 // Callback für das Empfangen von Daten
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
 void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len)   // Core 3.x
@@ -27,6 +21,11 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
 #endif
 {
   if (len <= 0 || len > ESPNOW_MAX_LEN) return;
+  if (len >= 7 && data[0] == 0xDC && data[1] == 0xC3)      // CV-Antwort eines Decoders
+  {
+    ProgFunkAntwort(data, len);
+    return;
+  }
 
   memcpy(jsonPuffer, data, len);
   jsonPuffer[len] = '\0';
@@ -42,7 +41,7 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
     int lok = doc["lok"];
     int speed = doc["speed"];
     bool richtung = doc["richtung"];
-    int stufen = pruefeStufen(doc["stufen"] | 28);  // fehlt "stufen" -> 28
+    int stufen = normStufen(doc["stufen"] | 28);    // 14, 28 oder 126; fehlt "stufen" -> 28
     int funktion = doc["funktion"];
     bool zustand = doc["zustand"];
 
@@ -58,13 +57,17 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
     int adr = doc["weiche"];
     bool zustand = doc["zustand"];
 
-    if (adr <= 127)                                // DCC-Zubehördecoder
-    {
-      WeicheEinreihen(adr, zustand);
-    }
-    else if (adr >= RELAIS_ADR_MIN && adr <= RELAIS_ADR_MAX)   // direkt an der Zentrale
+    if (adr >= RELAIS_ADR_MIN && adr <= RELAIS_ADR_MAX)        // direkt an der Zentrale
     {
       WeicheEinreihen(adr, !zustand);              // wie bisher: false = gerade-Spule
+    }
+    else if (!doc["begriff"].isNull())             // optional: Signalbegriff 0-255
+    {
+      SignalEinreihen(adr, doc["begriff"]);
+    }
+    else                                           // DCC-Zubehördecoder
+    {
+      WeicheEinreihen(adr, zustand);
     }
   }
 

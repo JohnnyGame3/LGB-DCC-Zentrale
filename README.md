@@ -22,8 +22,8 @@ Steuerbar über Home Assistant, direkt am Handy oder mit einem Handregler per ES
 
 ## Funktionen
 
-- DCC mit 28 oder 126 Fahrstufen, F0–F68, bis zu 10 gleichzeitig aufgefrischte Loks
-- Weichen und Signale: DCC-Zubehör (1–127) und vier direkte Ausgänge (129–132)
+- DCC mit 14, 28 oder 126 Fahrstufen, F0–F68, bis zu 10 gleichzeitig aufgefrischte Loks
+- Weichen und Signale: DCC-Zubehör (Adressen 1–2044, Weichen und Signalbegriffe) und vier direkte Ausgänge (129–132)
 - CV-Programmierung per POM, optional Programmiergleis mit Lesen und Quittung
 - Weboberfläche für das Handy, Anbindung an Home Assistant, Handregler per ESP-NOW
 - Optional: Strommessung mit Abschaltung, zusätzlicher Funkweg zu eigenen Decodern
@@ -163,6 +163,7 @@ Der Decoder braucht weiterhin Strom vom Gleis oder aus einem Puffer.
 | `dcc/lok/<adr>/f/<n>/set` und `/press` | Funktion schalten bzw. tasten |
 | `dcc/lok/<adr>/nothalt`, `dcc/nothalt_alle` | Nothalt |
 | `dcc/weiche/<adr>/set` | Weiche oder Signal (`ON` / `OFF`) |
+| `dcc/signal/<adr>/set` | Signalbegriff `0`–`255` (erweiterter Zubehördecoder, 0 = Halt) |
 | `dcc/prog/set` | Programmierauftrag (JSON) |
 | `dcc/funk/set` | Funk an Decoder |
 
@@ -192,3 +193,19 @@ Der Decoder braucht weiterhin Strom vom Gleis oder aus einem Puffer.
 | `dcc-zentrale.local` nicht erreichbar | IP im Router nachsehen |
 | Handregler wirkt nicht | gleicher WLAN-Kanal? |
 | Funk wirkt nicht | `FUNK_KANAL` gleich? Funk an beiden Seiten aktiv? |
+
+## CVs der eigenen Decoder per Funk
+
+`dcc/prog/set` mit `"modus":4` und der Lok-Adresse in `lok`. Die Zentrale schaltet über das Gleis den Funk im Decoder ein
+(CV98, 10 Minuten) und fragt dann per ESP-NOW. `aktion` 5 = eine CV lesen, 6 = alle lesen, 3 = eine schreiben,
+7 = mehrere schreiben (`"cvs":{"3":10,"4":8}`). Ohne DCC am Gleis muss im Decoder CV60 eingeschaltet sein.
+Der Funk ist unverschlüsselt.
+
+## Zubehördecoder
+
+- Adressen 1–2044 (Zählweise nach RCN-213). Schaltet ein Decoder um 4 Adressen versetzt, dort auf RCN-213 umstellen.
+- 129–132 sind immer die Relais an der Zentrale. DCC-Decoder mit diesen Adressen sind nicht erreichbar.
+- Signalbegriffe: MQTT `dcc/signal/<adr>/set`, per ESP-NOW (id 3/4) mit zusätzlichem Feld `begriff`, oder `/c?k=signal&a=<adr>&v=<begriff>`.
+- CV auf dem Hauptgleis schreiben (keine Quittung): `dcc/prog/set` mit
+  `{"aktion":3,"modus":2,"lok":200,"cv":3,"wert":10}`. `modus` 2 = Weichendecoder, 3 = Signaldecoder, `lok` = Zubehöradresse.
+  Die CV-Nummern stehen in der Anleitung des Decoders (oft ab 513).

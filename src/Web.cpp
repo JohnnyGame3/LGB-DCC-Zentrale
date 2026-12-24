@@ -54,7 +54,7 @@ static void lokLoeschen()
 // ---------------------------------------------------------------------------
 #define MAX_WEICHEN 40
 
-static bool weichenAdrOk(int a) { return (a >= 1 && a <= 127) || (a >= RELAIS_ADR_MIN && a <= RELAIS_ADR_MAX); }
+static bool weichenAdrOk(int a) { return a >= 1 && a <= ZUBEHOER_ADR_MAX; }
 
 static void ladeWeichen(JsonDocument& d)
 {
@@ -95,7 +95,7 @@ static void weicheSpeichern()
   {
     if (!weichenAdrOk(a) || doppelt || liste.size() >= MAX_WEICHEN)
     {
-      server.send(400, "text/plain", "Adresse ungültig oder schon vergeben (1-127 oder 129-132)");
+      server.send(400, "text/plain", "Adresse ungültig oder schon vergeben (1-2044)");
       return;
     }
     JsonObject o = liste.add<JsonObject>();
@@ -140,6 +140,7 @@ static void befehl()
   if      (k == "stopall") LokNothaltAlle();
   else if (k == "funk")    FunkSetze(v != 0);
   else if (k == "weiche")  WeicheEinreihen(adr, v != 0);
+  else if (k == "signal")  SignalEinreihen(adr, v);
   else if (adr >= 1 && adr <= LOK_ADR_MAX)
   {
     if      (k == "speed") { LokSetzeSpeed(adr, v); merke(adr); }

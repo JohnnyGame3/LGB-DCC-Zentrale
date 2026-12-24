@@ -41,7 +41,7 @@ label{display:flex;gap:8px;align-items:center;margin-top:14px}label input{min-he
 <b id="dtit"></b>
 <div class="r"><input id="dadr" type="number" inputmode="numeric" placeholder="Adresse"></div>
 <div class="r"><input id="dname" maxlength="30" placeholder="Name"></div>
-<div id="dlok"><div class="r"><select id="dst"><option value="126">126 Fahrstufen</option><option value="28">28 Fahrstufen</option></select></div>
+<div id="dlok"><div class="r"><select id="dst"><option value="126">126 Fahrstufen</option><option value="28">28 Fahrstufen</option><option value="14">14 Fahrstufen</option></select></div>
 <div id="dfk"></div><div class="r"><button id="dfneu">+ Funktion</button></div></div>
 <div class="r"><button id="ddel" class="rot">Löschen</button><button id="dab">Abbrechen</button><button id="dok" class="an">Speichern</button></div>
 </dialog>
@@ -117,12 +117,12 @@ function oeffne(a,o){
   $('dtit').textContent=(o?'Bearbeiten: ':'Neue ')+(a==='lok'?'Lok':'Weiche');
   $('dadr').value=o?(o.adr||o.a):'';
   $('dadr').disabled=a==='lok'&&!!o;
-  $('dadr').placeholder=a==='lok'?'Adresse 1–10239':'Adresse 1–127 oder 129–132';
+  $('dadr').placeholder=a==='lok'?'Adresse 1–10239':'Adresse 1–2044';
   $('dname').value=o?(o.name||o.n):'';
   $('dlok').style.display=a==='lok'?'':'none';
   $('ddel').style.display=o?'':'none';
   $('dfk').textContent='';
-  if(a==='lok'){$('dst').value=o&&o.stufen<126?28:126;(o?o.f||[]:[[0,'Licht',0]]).forEach(zeile)}
+  if(a==='lok'){$('dst').value=o&&o.stufen<126?(o.stufen==14?14:28):126;(o?o.f||[]:[[0,'Licht',0]]).forEach(zeile)}
   $('dl').showModal();
 }
 async function speichern(){
