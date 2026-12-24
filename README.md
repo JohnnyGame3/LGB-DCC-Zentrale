@@ -19,6 +19,7 @@ Steuerbar über Home Assistant, direkt am Handy oder mit einem Handregler per ES
 - [MQTT-Topics](#mqtt-topics)
 - [Sicherheit](#sicherheit)
 - [Fehlersuche](#fehlersuche)
+- [Zugehörige Projekte](#zugehörige-projekte)
 
 ## Funktionen
 
@@ -209,3 +210,9 @@ Der Funk ist unverschlüsselt.
 - CV auf dem Hauptgleis schreiben (keine Quittung): `dcc/prog/set` mit
   `{"aktion":3,"modus":2,"lok":200,"cv":3,"wert":10}`. `modus` 2 = Weichendecoder, 3 = Signaldecoder, `lok` = Zubehöradresse.
   Die CV-Nummern stehen in der Anleitung des Decoders (oft ab 513).
+
+## Zugehörige Projekte
+
+- [LGB-DCC-Lok-Decoder](https://github.com/johnnygame3/LGB-DCC-Lok-Decoder): Lokdecoder mit ESP32-S3
+- [HomeAssistant-DCC-Oberfläche](https://github.com/johnnygame3/HomeAssistant-DCC-Oberfl-che): Fahrpult, Gleisplan und CV-Programmierung in Home Assistant
+- [LGB-DCC-Steuereinheit](https://github.com/johnnygame3/LGB-DCC-Steuereinheit): Handregler mit Display, per ESP-NOW
