@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "DCC.h"
+#include "Funk.h"
 #include "Defines.h"
 
 #include "soc/gpio_reg.h"
@@ -49,6 +50,8 @@ struct DccPaket
 // Ringpuffer: Schreiber = DccTask (Core 0), Leser = ISR (Core 1)
 static DccPaket ring[RING_SIZE];
 static DccPaket idlePaket;
+static DccPaket resetPaket;
+static volatile bool serviceAktiv = false;
 static volatile uint8_t head = 0;    // schreibt nur der Task
 static volatile uint8_t tail = 0;    // schreibt nur die ISR
 
@@ -104,7 +107,7 @@ static inline bool IRAM_ATTR holeNaechstesBit()
       }
       else                                             // nichts da -> Leerlaufpaket
       {
-        aktivPtr = &idlePaket;
+        aktivPtr = serviceAktiv ? &resetPaket : &idlePaket;
         wiederholRest = 0;
       }
     }
@@ -163,6 +166,9 @@ void SendeDCCPaketWdh(byte* packet, int length, uint8_t wdh)
   }
 
   if (!baueBits(ring[h], packet, length, wdh)) return;
+  // Zusätzlich per Funk an eigene Decoder (keine Programmiergleis- und Reset-Pakete)
+  if (!serviceAktiv && !(length == 3 && packet[0] == 0 && packet[1] == 0)) FunkSende(packet, length, wdh);
+
   __sync_synchronize();                                // erst Daten fertig schreiben ...
   head = next;                                         // ... dann der ISR zeigen
 }
@@ -182,6 +188,8 @@ void DccStart()
 {
   const byte idle[] = {0xFF, 0x00, 0xFF};
   baueBits(idlePaket, idle, 3, 1);
+  const byte reset[] = {0x00, 0x00, 0x00};
+  baueBits(resetPaket, reset, 3, 1);
   aktivPtr = &idlePaket;
 
   digitalWrite(RPWM_PIN, LOW);
@@ -199,15 +207,14 @@ void DccStart()
 #endif
 }
 
+void DccServiceModus(bool an) { serviceAktiv = an; }
+
 // Läuft auf Core 0
 void DccTask(void*)
 {
   for (;;)
   {
-    if (progNeu)
-    {
-      VerarbeiteProgrammierung();       // hat Vorrang, ungestört von Fahrbefehlen
-    }
+    VerarbeiteProgrammierung();         // hat Vorrang, ungestört von Fahrbefehlen
 
     LokTabelleVerarbeite();             // neue Befehle senden, Refresh, aufräumen
 
@@ -222,14 +229,6 @@ void DccTask(void*)
 }
 #pragma endregion
 
-
-// Funktion zum Erstellen des Adress-Bytes für die Lok (nur kurze Adressen 1-127, bleibt für alten Code erhalten)
-byte LokByteErstellen(int lokAdresse)
-{
-  if (lokAdresse < 1) lokAdresse = 1;
-  if (lokAdresse > 127) lokAdresse = 127;
-  return (lokAdresse & 0b01111111);
-}
 
 // Adressbytes einer Lok: kurze Adresse 1-127 = 1 Byte, lange Adresse 128-10239 = 2 Bytes
 // (erstes Byte 11AAAAAA mit den oberen 6 Adressbits, zweites Byte die unteren 8 Bit).
@@ -351,13 +350,19 @@ void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stu
 //   gruppe 2: F9-F12  1010 DDDD
 //   gruppe 3: F13-F20 0xDE + Datenbyte (F13 = Bit 0)
 //   gruppe 4: F21-F28 0xDF + Datenbyte (F21 = Bit 0)
-//   gruppe 5: F29-F36 0xD8 + Datenbyte (F29 = Bit 0)
-void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh)
+//   gruppe 5-9: F29-F36, F37-F44 ... F61-F68: 0xD8 bis 0xDC + Datenbyte
+void SendeFunktionsGruppe(int lokAdresse, const FunkBits& funk, int gruppe, uint8_t wdh)
 {
   byte packet[6];
   int n = LokAdressBytes(lokAdresse, packet);
 
-  auto b = [&](int k) -> byte { return (byte)((funk >> k) & 1ULL); };
+  auto b = [&](int k) -> byte { return funk.test(k) ? 1 : 0; };
+  auto byteAb = [&](int start) -> byte
+  {
+    byte w = 0;
+    for (int k = 0; k < 8; k++) w |= b(start + k) << k;
+    return w;
+  };
 
   switch (gruppe)
   {
@@ -372,15 +377,16 @@ void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh
       break;
     case 3:
       packet[n++] = 0xDE;
-      packet[n++] = (byte)((funk >> 13) & 0xFF);
+      packet[n++] = byteAb(13);
       break;
     case 4:
       packet[n++] = 0xDF;
-      packet[n++] = (byte)((funk >> 21) & 0xFF);
+      packet[n++] = byteAb(21);
       break;
-    default:
-      packet[n++] = 0xD8;
-      packet[n++] = (byte)((funk >> 29) & 0xFF);
+    default:                                   // 5..9 = F29-F68
+      if (gruppe > 9) return;
+      packet[n++] = 0xD8 + (gruppe - 5);
+      packet[n++] = byteAb(29 + (gruppe - 5) * 8);
       break;
   }
 

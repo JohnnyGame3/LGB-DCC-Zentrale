@@ -4,7 +4,6 @@
 #include <Arduino.h>
 #include "Defines.h"
 #include "LokTabelle.h"
-#include "InputFunktionen.h"
 #include "DCCProgrammierung.h"
 #include "EspNowEmpfangen.h"
 #include "Relais.h"
@@ -16,6 +15,7 @@ void BrueckeAktivieren();
 
 // DCC-Ausgabe (Timer-Interrupt)
 void DccStart();
+void DccServiceModus(bool an);                                  // Leerlauf: Reset statt Idle
 void DccTask(void*);                                            // FreeRTOS-Task (Core 0)
 void SendeDCCPaket(byte* packet, int length);                   // Standard-Wiederholungen
 void SendeDCCPaketWdh(byte* packet, int length, uint8_t wdh);   // eigene Wiederholungszahl
@@ -26,12 +26,11 @@ uint8_t DccPufferBelegt();                                      // Anzahl warten
 // Steuer Befehle
 // stufen: 28 oder 126, speed -1 = Nothalt
 void SendeGeschwindigkeit(int lokAdresse, int speed, bool fahrtrichtung, int stufen = 28, uint8_t wdh = Wiederholungen);
-// gruppe 0: F0-F4, 1: F5-F8, 2: F9-F12, 3: F13-F20, 4: F21-F28, 5: F29-F36; funk: Bit n = Funktion n
-void SendeFunktionsGruppe(int lokAdresse, uint64_t funk, int gruppe, uint8_t wdh);
+// gruppe 0: F0-F4, 1: F5-F8, 2: F9-F12, 3: F13-F20, 4: F21-F28, 5..9: F29-F68 in Achterblöcken
+void SendeFunktionsGruppe(int lokAdresse, const FunkBits& funk, int gruppe, uint8_t wdh);
 void SendeWeichenFunktion(int weichenAdresse, bool zustand);
 
 // Erstellte Bytes
-byte LokByteErstellen(int lokAdresse);                       // nur kurze Adressen
 int  LokAdressBytes(int adr, byte* out);                     // 1 oder 2 Adressbytes (kurz oder lang), Rückgabe = Anzahl
 byte GeschwByteErstellen(int speed, bool fahrtrichtung);      // 28 Stufen
 byte GeschwByteErstellen128(int speed, bool fahrtrichtung);   // 126 Stufen

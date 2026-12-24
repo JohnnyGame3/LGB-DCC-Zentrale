@@ -2,19 +2,12 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 
+#include "Zugangsdaten.h"
 #include "Defines.h"
+#include "Funk.h"
 #include "LokTabelle.h"
+#include "DCCProgrammierung.h"
 
-// id zum checken welche daten empfangen wurden
-int id = 1;
-
-// Programmierauftrag
-int progAktion = 0;
-int progModus = 0;
-int progLok = 0;
-int progCv = 0;
-int progWert = 0;
-volatile bool progNeu = false;
 
 // ESP-NOW erlaubt max. 250 Byte pro Nachricht. Ein Byte mehr für die abschließende 0.
 #define ESPNOW_MAX_LEN 250
@@ -42,7 +35,7 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
   DeserializationError error = deserializeJson(doc, jsonPuffer);
   if (error) return;
 
-  id = doc["id"];
+  int id = doc["id"];
 
   if (id == 1 || id == 2)                          // Lok-Befehl vom Handregler
   {
@@ -77,22 +70,20 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
 
   if (id == 5)                                     // Programmierauftrag
   {
-    progAktion = doc["aktion"];
-    progModus = doc["modus"];
-    progLok = doc["lok"];
-    progCv = doc["cv"];
-    progWert = doc["wert"];
-    progNeu = true;                                // Flag zuletzt setzen
+    ProgAuftrag a = { 0, doc["aktion"], doc["modus"], doc["lok"], doc["cv"], doc["wert"] };
+    ProgEinreihen(a);
   }
 }
 
 void SetupESPNow()
 {
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WEB_AP_AN ? WIFI_AP_STA : WIFI_STA);
+  if (WEB_AP_AN) WiFi.softAP(AP_NAME, AP_PASSWORT, WLAN_KANAL);   // gleicher Kanal wie ESP-NOW und Router
 
   if (esp_now_init() != ESP_OK)
   {
     return;
   }
   esp_now_register_recv_cb(OnDataRecv);
+  FunkStart();
 }

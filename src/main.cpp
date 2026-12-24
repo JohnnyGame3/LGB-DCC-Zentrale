@@ -4,7 +4,7 @@
 
 #include "DCC.h"
 #include "MqttHA.h"
-#include "SSD1306Display.h"
+#include "Gleis.h"
 
 void setup()
 {
@@ -14,7 +14,11 @@ void setup()
 
   LokTabelleInit();         // Lok-Tabelle, Mutex, Weichen-Queue
 
+  GleisStart();             // Programmiergleis aus, Stromsensor-Nullpunkt (Brücke noch aus)
+
   DccStart();               // Timer-Interrupt starten (setup() läuft auf Core 1 -> ISR auf Core 1)
+
+  ProgrammierungInit();     // Warteschlangen für CV-Aufträge
 
   SetupESPNow();            // ESP-NOW (Handregler)
 
@@ -23,7 +27,7 @@ void setup()
 
   StarteMqtt();             // WLAN + MQTT + Home Assistant (eigener Task auf Core 0)
 
-  BrueckeAktivieren();      // Signal liegt schon an, jetzt Brücke freigeben
+  HauptgleisFreigeben();    // Signal liegt schon an, jetzt Brücke freigeben
 }
 
 void loop()

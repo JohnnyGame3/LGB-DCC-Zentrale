@@ -1,209 +1,223 @@
 #include <Arduino.h>
 #include "DCC.h"
 #include "Defines.h"
+#include "Gleis.h"
 
-// Wiederholungen laut NMRA-Service-Mode-Ablauf
-#define PROG_WDH_RESET_VOR   5    // mindestens 3 Reset-Pakete vorher
-#define PROG_WDH_SCHREIBEN   8    // mindestens 5 gleiche Schreibpakete
-#define PROG_WDH_RESET_NACH  6    // Reset-Pakete nachher
-#define POM_WDH              4    // Betriebsmodus: mehrfach senden
+// Wiederholungen nach dem NMRA-Ablauf (S-9.2.3)
+#define WDH_EINSCHALTEN  30     // Reset-Pakete, bis der Decoder Strom hat
+#define WDH_RESET_VOR     3
+#define WDH_SCHREIBEN     8
+#define WDH_PRUEFEN       7
+#define WDH_RESET_NACH    6
+#define POM_WDH           4
 
+static QueueHandle_t auftraege = nullptr;
+static QueueHandle_t ergebnisse = nullptr;
+static bool progUeberstrom = false;
 
-// ---------------------------------------------------------------------------
-// Hilfsfunktionen
-// ---------------------------------------------------------------------------
-byte CVByteErstellen(int cv)
+void ProgrammierungInit()
 {
-  if (cv < 1) cv = 1;
-  if (cv > 1024) cv = 1024;
-  return (byte)((cv - 1) & 0xFF);            // untere 8 Bit von (CV-1)
+  auftraege  = xQueueCreate(8, sizeof(ProgAuftrag));
+  ergebnisse = xQueueCreate(8, sizeof(ProgErgebnis));
 }
 
-byte CVHighBitsErstellen(int cv)
+bool ProgEinreihen(const ProgAuftrag& a) { return auftraege && xQueueSend(auftraege, &a, 0) == pdTRUE; }
+bool ProgHoleErgebnis(ProgErgebnis& e)   { return ergebnisse && xQueueReceive(ergebnisse, &e, 0) == pdTRUE; }
+
+static void melde(uint32_t id, bool ok, int cv, int wert, const char* text)
 {
-  if (cv < 1) cv = 1;
-  if (cv > 1024) cv = 1024;
-  return (byte)(((cv - 1) >> 8) & 0x03);     // obere 2 Bit von (CV-1)
+  ProgErgebnis e = {};
+  e.id = id; e.ok = ok; e.cv = cv; e.wert = wert;
+  strlcpy(e.text, text, sizeof(e.text));
+  xQueueSend(ergebnisse, &e, 0);
 }
 
-byte CVWertByteErstellen(int wert)
+static void warteBisGesendet()
 {
-  if (wert < 0) wert = 0;
-  if (wert > 255) wert = 255;
-  return (byte)wert;
+  while (DccPufferBelegt() > 0) vTaskDelay(1);
 }
 
-// Bit-Manipulations-Byte: 1111 D BBB  (Bit 4 = 1 -> schreiben)
-static byte BitByteErstellen(int bit, bool wert)
+static void sendeReset(uint8_t wdh)
 {
-  return 0b11110000 | (wert ? 0b00001000 : 0) | (bit & 0b111);
+  byte p[3] = {0x00, 0x00, 0x00};
+  SendeDCCPaketWdh(p, 3, wdh);
 }
 
-
-// ---------------------------------------------------------------------------
-// Rücksetzpaket: 00000000 00000000 00000000
-// ---------------------------------------------------------------------------
-void SendeRuecksetzBefehl(uint8_t wdh)
+// Service Mode, Direct Mode: [0111 CCVV] [CV low] [Daten] [XOR]
+static void sendeService(byte befehl, int cv, byte daten, uint8_t wdh)
 {
-  byte packet[3] = {0x00, 0x00, 0x00};
-  SendeDCCPaketWdh(packet, 3, wdh);
+  byte p[4];
+  p[0] = befehl | (((cv - 1) >> 8) & 0x03);
+  p[1] = (cv - 1) & 0xFF;
+  p[2] = daten;
+  p[3] = p[0] ^ p[1] ^ p[2];
+  SendeDCCPaketWdh(p, 4, wdh);
 }
 
-
-// ---------------------------------------------------------------------------
 // Betriebsmodus (POM): [Adresse] [1110 CCVV] [CV low] [Daten] [XOR]
-//   CC = 11 Byte schreiben, CC = 10 Bit schreiben
-// ---------------------------------------------------------------------------
-// Gemeinsamer Aufbau: [Adressbytes] [Befehl] [CV low] [Daten] [XOR]. Lange Adresse = 2 Adressbytes.
-static void sendePom(int lokAdresse, byte befehl, byte cvLow, byte daten)
+static void sendePom(int adr, byte befehl, int cv, byte daten)
 {
-  byte packet[7];
-  int n = LokAdressBytes(lokAdresse, packet);
-  packet[n++] = befehl;
-  packet[n++] = cvLow;
-  packet[n++] = daten;
+  byte p[7];
+  int n = LokAdressBytes(adr, p);
+  p[n++] = befehl | (((cv - 1) >> 8) & 0x03);
+  p[n++] = (cv - 1) & 0xFF;
+  p[n++] = daten;
   byte x = 0;
-  for (int i = 0; i < n; i++) x ^= packet[i];
-  packet[n++] = x;
-  SendeDCCPaketWdh(packet, n, POM_WDH);
+  for (int i = 0; i < n; i++) x ^= p[i];
+  p[n++] = x;
+  SendeDCCPaketWdh(p, n, POM_WDH);
 }
 
-void SendeCVSchreibenBetrieb(int lokAdresse, int cv, int wert)
+// Sendet eine Prüfanfrage und misst währenddessen den ACK-Stromimpuls (mind. 60 mA für 6 ms)
+static bool pruefe(byte befehl, int cv, byte daten)
 {
-  sendePom(lokAdresse, 0b11101100 | CVHighBitsErstellen(cv), CVByteErstellen(cv), CVWertByteErstellen(wert));
-}
+  if (progUeberstrom) return false;
+  warteBisGesendet();
 
-void SendeCVBitBetrieb(int lokAdresse, int cv, int bit, bool wert)
-{
-  sendePom(lokAdresse, 0b11101000 | CVHighBitsErstellen(cv), CVByteErstellen(cv), BitByteErstellen(bit, wert));
-}
+  uint32_t summe = 0;
+  for (int i = 0; i < 64; i++) summe += analogReadMilliVolts(PROG_SENSE_PIN);
+  uint32_t schwelle = summe / 64 + PROG_ACK_MV;       // Ruhestrom + Impuls
 
+  UBaseType_t prio = uxTaskPriorityGet(nullptr);
+  vTaskPrioritySet(nullptr, 3);                       // Messung möglichst nicht unterbrechen
 
-// ---------------------------------------------------------------------------
-// Service Mode, Direct Mode: [0111 CCVV] [CV low] [Daten] [XOR]  (keine Adresse!)
-//   Ablauf: Reset-Pakete, Schreibpakete, Reset-Pakete
-// ---------------------------------------------------------------------------
-void SendeCVSchreibenService(int cv, int wert)
-{
-  byte packet[4];
-  packet[0] = 0b01111100 | CVHighBitsErstellen(cv);            // Byte schreiben
-  packet[1] = CVByteErstellen(cv);
-  packet[2] = CVWertByteErstellen(wert);
-  packet[3] = packet[0] ^ packet[1] ^ packet[2];
+  sendeService(befehl, cv, daten, WDH_PRUEFEN);
+  sendeReset(WDH_RESET_NACH);
 
-  SendeRuecksetzBefehl(PROG_WDH_RESET_VOR);
-  SendeDCCPaketWdh(packet, 4, PROG_WDH_SCHREIBEN);
-  SendeRuecksetzBefehl(PROG_WDH_RESET_NACH);
-}
-
-void SendeCVBitService(int cv, int bit, bool wert)
-{
-  byte packet[4];
-  packet[0] = 0b01111000 | CVHighBitsErstellen(cv);            // Bit schreiben
-  packet[1] = CVByteErstellen(cv);
-  packet[2] = BitByteErstellen(bit, wert);
-  packet[3] = packet[0] ^ packet[1] ^ packet[2];
-
-  SendeRuecksetzBefehl(PROG_WDH_RESET_VOR);
-  SendeDCCPaketWdh(packet, 4, PROG_WDH_SCHREIBEN);
-  SendeRuecksetzBefehl(PROG_WDH_RESET_NACH);
-}
-
-
-// ---------------------------------------------------------------------------
-// Fertige Programmierungen
-// ---------------------------------------------------------------------------
-
-// Kurze Lok-Adresse (1-127) in CV1 schreiben.
-// Vorher wird in CV29 Bit 5 gelöscht, sonst ignoriert der Decoder CV1 und nutzt die lange Adresse.
-bool ProgrammiereLokAdresse(bool service, int lokAdresseAlt, int neueAdresse)
-{
-  if (neueAdresse < 1 || neueAdresse > 127) return false;
-
-  if (service)
+  bool ack = false;
+  uint32_t ackStart = 0, ackZuletzt = 0, hochSeit = 0;
+  while (DccPufferBelegt() > 0)
   {
-    SendeCVBitService(29, 5, false);
-    SendeCVSchreibenService(1, neueAdresse);
+    uint32_t mv = analogReadMilliVolts(PROG_SENSE_PIN);
+    uint32_t t = micros();
+
+    if (mv >= schwelle)
+    {
+      if (!ackStart) ackStart = t;
+      ackZuletzt = t;
+      if (t - ackStart >= 4500) ack = true;
+    }
+    else if (ackStart && t - ackZuletzt > 500) ackStart = 0;   // kurze Einbrüche tolerieren
+
+    if (mv < PROG_MAX_MV) hochSeit = 0;
+    else if (!hochSeit) hochSeit = t;
+    else if (t - hochSeit > 100000) { progUeberstrom = true; ProgGleisAus(); break; }
   }
-  else
-  {
-    if (lokAdresseAlt < 1 || lokAdresseAlt > 10239) return false;
-    SendeCVBitBetrieb(lokAdresseAlt, 29, 5, false);          // noch unter der alten Adresse
-    SendeCVSchreibenBetrieb(lokAdresseAlt, 1, neueAdresse);
-  }
-  return true;
+  vTaskPrioritySet(nullptr, prio);
+  vTaskDelay(2);
+  return ack && !progUeberstrom;
 }
 
-// Lange Adresse (128-10239): CV17 = 192 + (Adresse / 256), CV18 = Adresse mod 256, danach in CV29 Bit 5 setzen.
-// Diese Reihenfolge verlangt auch der Decoder (erst CV17, dann CV18, zuletzt CV29).
-bool ProgrammiereLangeAdresse(bool service, int lokAdresseAlt, int neueAdresse)
+// CV lesen: 8 Bits einzeln abfragen, dann das ganze Byte gegenprüfen
+static int leseCv(int cv)
 {
-  if (neueAdresse < 128 || neueAdresse > 10239) return false;
-  int cv17 = 192 + (neueAdresse >> 8);
-  int cv18 = neueAdresse & 0xFF;
-
-  if (service)
-  {
-    SendeCVSchreibenService(17, cv17);
-    SendeCVSchreibenService(18, cv18);
-    SendeCVBitService(29, 5, true);
-  }
-  else
-  {
-    if (lokAdresseAlt < 1 || lokAdresseAlt > 10239) return false;
-    SendeCVSchreibenBetrieb(lokAdresseAlt, 17, cv17);
-    SendeCVSchreibenBetrieb(lokAdresseAlt, 18, cv18);
-    SendeCVBitBetrieb(lokAdresseAlt, 29, 5, true);           // noch unter der alten Adresse
-  }
-  return true;
+  int wert = 0;
+  for (int bit = 0; bit < 8; bit++)
+    if (pruefe(0b01111000, cv, 0b11101000 | bit)) wert |= (1 << bit);
+  return pruefe(0b01110100, cv, wert) ? wert : -1;
 }
 
-// Anfahrspannung = CV2 (0-255)
-bool ProgrammiereAnfahrspannung(bool service, int lokAdresse, int wert)
+// Eine CV (bit < 0) oder ein einzelnes Bit schreiben. Rückgabe: true = vom Decoder bestätigt
+// bzw. ohne Messmöglichkeit: gesendet.
+static bool schreibe(const ProgAuftrag& a, int cv, int bit, int wert)
 {
-  return ProgrammiereCV(service, lokAdresse, 2, wert);
+  if (a.modus == 0)
+  {
+    if (bit < 0) sendePom(a.lok, 0b11101100, cv, wert);
+    else         sendePom(a.lok, 0b11101000, cv, 0b11110000 | (wert ? 8 : 0) | bit);
+    return true;
+  }
+
+  sendeReset(WDH_RESET_VOR);
+  if (bit < 0) sendeService(0b01111100, cv, wert, WDH_SCHREIBEN);
+  else         sendeService(0b01111000, cv, 0b11110000 | (wert ? 8 : 0) | bit, WDH_SCHREIBEN);
+  sendeReset(WDH_RESET_NACH);
+  warteBisGesendet();
+
+  if (!PROGGLEIS_VORHANDEN) return true;
+  if (bit < 0) return pruefe(0b01110100, cv, wert);
+  return pruefe(0b01111000, cv, 0b11100000 | (wert ? 8 : 0) | bit);
 }
 
-bool ProgrammiereCV(bool service, int lokAdresse, int cv, int wert)
+static void fuehreAus(const ProgAuftrag& a)
 {
-  if (cv < 1 || cv > 1024 || wert < 0 || wert > 255) return false;
+  if (a.aktion == 5)
+  {
+    int w = leseCv(a.cv);
+    melde(a.id, w >= 0, a.cv, w, w >= 0 ? "gelesen" : "Keine Antwort vom Decoder");
+    return;
+  }
 
-  if (service)
+  bool ok = false;
+  int cv = a.cv, wert = a.wert;
+  switch (a.aktion)
   {
-    SendeCVSchreibenService(cv, wert);
+    case 1:                                   // CV29 Bit 5 aus, dann CV1
+      cv = 1;
+      ok = schreibe(a, 29, 5, 0) && schreibe(a, 1, -1, a.wert);
+      break;
+    case 2:
+      cv = 2;
+      ok = schreibe(a, 2, -1, a.wert);
+      break;
+    case 3:
+      ok = schreibe(a, a.cv, -1, a.wert);
+      break;
+    case 4:                                   // erst CV17, dann CV18, zuletzt CV29 Bit 5
+      cv = 17;
+      ok = schreibe(a, 17, -1, 192 + (a.wert >> 8)) && schreibe(a, 18, -1, a.wert & 0xFF) && schreibe(a, 29, 5, 1);
+      break;
   }
-  else
-  {
-    if (lokAdresse < 1 || lokAdresse > 10239) return false;
-    SendeCVSchreibenBetrieb(lokAdresse, cv, wert);
-  }
-  return true;
+
+  if (a.modus == 0)              melde(a.id, ok, cv, wert, "Über das Hauptgleis gesendet (keine Quittung)");
+  else if (!PROGGLEIS_VORHANDEN) melde(a.id, ok, cv, wert, "Ohne Programmiergleis über das Hauptgleis gesendet (keine Quittung)");
+  else                           melde(a.id, ok, cv, wert, ok ? "Vom Decoder bestätigt" : "Keine Bestätigung vom Decoder");
 }
 
+static bool gueltig(const ProgAuftrag& a)
+{
+  if (a.modus == 0 && (a.lok < 1 || a.lok > 10239)) return false;
+  switch (a.aktion)
+  {
+    case 1: return a.wert >= 1 && a.wert <= 127;
+    case 2: return a.wert >= 0 && a.wert <= 255;
+    case 3: return a.cv >= 1 && a.cv <= 1024 && a.wert >= 0 && a.wert <= 255;
+    case 4: return a.wert >= 128 && a.wert <= 10239;
+    case 5: return a.cv >= 1 && a.cv <= 1024;
+  }
+  return false;
+}
 
-// ---------------------------------------------------------------------------
-// Auftrag aus ESP-NOW oder MQTT abarbeiten (läuft im DccTask)
-//   aktion 1 = Lok-Adresse (wert = neue Adresse)
-//   aktion 2 = Anfahrspannung (wert = 0-255)
-//   aktion 3 = beliebige CV (cv, wert)
-//   aktion 4 = lange Adresse (wert = neue Adresse 128-10239)
-// ---------------------------------------------------------------------------
 void VerarbeiteProgrammierung()
 {
-  // Auftrag kopieren und sofort freigeben, damit der Callback nichts überschreibt
-  int aktion = progAktion;
-  bool service = (progModus == 1);
-  int lok = progLok;
-  int cv = progCv;
-  int wert = progWert;
-  progNeu = false;
+  ProgAuftrag a;
+  if (!auftraege || xQueueReceive(auftraege, &a, 0) != pdTRUE) return;
 
-  switch (aktion)
+  if (!gueltig(a)) { melde(a.id, false, a.cv, -1, "Ungültiger Auftrag"); return; }
+  if (a.aktion == 5 && (a.modus != 1 || !PROGGLEIS_VORHANDEN))
   {
-    case 1: ProgrammiereLokAdresse(service, lok, wert);   break;
-    case 2: ProgrammiereAnfahrspannung(service, lok, wert); break;
-    case 3: ProgrammiereCV(service, lok, cv, wert);       break;
-    case 4: ProgrammiereLangeAdresse(service, lok, wert); break;
-    default: break;
+    melde(a.id, false, a.cv, -1, "Lesen geht nur mit angeschlossenem Programmiergleis");
+    return;
   }
+  if (a.modus == 0) { fuehreAus(a); return; }
+
+  if (!PROGGLEIS_VORHANDEN && !SERVICE_UEBER_HAUPTGLEIS)
+  {
+    melde(a.id, false, a.cv, -1, "Programmiergleis ist nicht aktiviert");
+    return;
+  }
+
+  warteBisGesendet();                  // keine Fahrbefehle mehr in der Leitung
+  DccServiceModus(true);               // im Leerlauf Reset statt Idle senden
+  progUeberstrom = false;
+  ProgGleisEin();
+  sendeReset(WDH_EINSCHALTEN);
+  warteBisGesendet();
+
+  fuehreAus(a);
+  if (progUeberstrom) melde(a.id, false, a.cv, -1, "Überstrom am Programmiergleis, abgeschaltet");
+
+  warteBisGesendet();
+  ProgGleisAus();
+  DccServiceModus(false);
 }

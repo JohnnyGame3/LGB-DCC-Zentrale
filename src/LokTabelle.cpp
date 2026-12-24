@@ -4,7 +4,7 @@
 
 // ---------------------------------------------------------------------------
 // Aufbau
-//  zustand[]: Zustand der zuletzt benutzten Loks (Speed, Richtung, F0-F32), Adressen 1-10239.
+//  zustand[]: Zustand der zuletzt benutzten Loks (Speed, Richtung, F0-F68), Adressen 1-10239.
 //             Eine kleine Tabelle statt eines Feldes für alle Adressen. Platz machen die Loks,
 //             die nicht aktiv sind, stehen und nichts mehr zu melden haben (die ältesten zuerst).
 //  aktiv[0..9]: die Loks, die gerade zyklisch gesendet werden (max. MAX_AKTIV_LOKS).
@@ -15,20 +15,20 @@
 #define MAX_ZUSTAENDE  48
 
 #define DIRTY_SPEED    0x01        // Geschwindigkeitspaket senden
-#define DIRTY_GRUPPE0  0x02        // Bits 1..6 = Funktionsgruppen 0..5
-#define DIRTY_ALLES    0x7F
-#define DIRTY_NOTHALT  0x80        // Nothalt-Paket senden
+#define DIRTY_GRUPPE0  0x02        // Bits 1..10 = Funktionsgruppen 0..9
+#define DIRTY_ALLES    0x007F      // Speed + F0-F36, höhere Gruppen nur wenn etwas an ist
+#define DIRTY_NOTHALT  0x8000       // Nothalt-Paket senden
 
 #define PUB_SPEED      0x01
 #define PUB_RICHTUNG   0x02
 
-#define ANZ_GRUPPEN    6           // F0-4, F5-8, F9-12, F13-20, F21-28, F29-36
+#define ANZ_GRUPPEN    10          // F0-4, F5-8, F9-12, F13-20, F21-28, dann Achterblöcke bis F68
 
 struct LokZustand
 {
   uint16_t adr;                    // 0 = Platz frei
-  uint64_t funk;                   // Bit n = Funktion n
-  uint64_t pubFunk;                // geänderte Funktionen, noch nicht per MQTT gemeldet
+  FunkBits funk;                   // Bit n = Funktion n
+  FunkBits pubFunk;                // geänderte Funktionen, noch nicht per MQTT gemeldet
   uint32_t zuletzt;                // letzter Zugriff (zum Verdrängen)
   uint8_t  speed;                  // 0 .. stufen
   uint8_t  stufen;                 // 28 oder 126
@@ -39,7 +39,7 @@ struct LokZustand
 struct AktivSlot
 {
   uint16_t adr;                    // 0 = frei
-  uint8_t  dirty;
+  uint16_t dirty;
   uint32_t letzterBefehl;
   uint32_t naechsterRefresh;
 };
@@ -61,16 +61,15 @@ static bool weichePub[ZUBEHOER_ARRAY];
 static SemaphoreHandle_t mtx = nullptr;
 static QueueHandle_t weichenQueue = nullptr;
 
-// Funktionsgruppen: Bitmasken innerhalb von funk
-static const uint64_t GRUPPEN_MASKE[ANZ_GRUPPEN] =
+// Erste und letzte Funktion je Gruppe
+static const uint8_t GRUPPE_VON[ANZ_GRUPPEN] = { 0, 5,  9, 13, 21, 29, 37, 45, 53, 61 };
+static const uint8_t GRUPPE_BIS[ANZ_GRUPPEN] = { 4, 8, 12, 20, 28, 36, 44, 52, 60, 68 };
+
+static bool gruppeAktiv(const FunkBits& funk, int g)
 {
-  0x1FULL,            // F0-F4
-  0x1E0ULL,           // F5-F8
-  0x1E00ULL,          // F9-F12
-  0x1FE000ULL,        // F13-F20
-  0x1FE00000ULL,      // F21-F28
-  0x1FE0000000ULL     // F29-F36
-};
+  for (int n = GRUPPE_VON[g]; n <= GRUPPE_BIS[g]; n++) if (funk.test(n)) return true;
+  return false;
+}
 
 static int gruppeVon(int nr)
 {
@@ -79,7 +78,7 @@ static int gruppeVon(int nr)
   if (nr <= 12) return 2;
   if (nr <= 20) return 3;
   if (nr <= 28) return 4;
-  return 5;
+  return 5 + (nr - 29) / 8;
 }
 
 // Mutex automatisch freigeben (auch bei return/continue)
@@ -137,7 +136,7 @@ static LokZustand* holeZustand(uint16_t adr, uint32_t jetzt)
     for (int i = 0; i < MAX_ZUSTAENDE; i++)
     {
       LokZustand& c = zustand[i];
-      if (istAktiv(c.adr) || c.speed != 0 || c.pubFlags || c.pubFunk) continue;
+      if (istAktiv(c.adr) || c.speed != 0 || c.pubFlags || c.pubFunk.any()) continue;
       uint32_t alter = jetzt - c.zuletzt;
       if (!ziel || alter > bestAlter) { ziel = &c; bestAlter = alter; }
     }
@@ -145,8 +144,8 @@ static LokZustand* holeZustand(uint16_t adr, uint32_t jetzt)
   if (!ziel) return nullptr;
 
   ziel->adr = adr;
-  ziel->funk = 0;
-  ziel->pubFunk = 0;
+  ziel->funk.reset();
+  ziel->pubFunk.reset();
   ziel->zuletzt = jetzt;
   ziel->speed = 0;
   ziel->stufen = 28;
@@ -165,6 +164,8 @@ static void initialisiereSlot(AktivSlot& s, uint16_t adr, uint32_t jetzt)
   s.letzterBefehl = jetzt;
   s.naechsterRefresh = jetzt;
   s.dirty = DIRTY_ALLES;           // neue Lok: kompletten Zustand senden
+  LokZustand* z = findeZustand(adr);
+  if (z) for (int g = 6; g < ANZ_GRUPPEN; g++) if (gruppeAktiv(z->funk, g)) s.dirty |= (DIRTY_GRUPPE0 << g);
 }
 
 static AktivSlot* aktiviere(uint16_t adr, uint32_t jetzt)
@@ -266,14 +267,22 @@ bool LokSetzeFunktion(int adr, int nr, bool an)
   if (!sl) return false;
 
   LokZustand& z = *zp;
-  uint64_t m = 1ULL << nr;
-  bool war = (z.funk & m) != 0;
-  if (war != an)
+  if (z.funk.test(nr) != an)
   {
-    z.funk ^= m;
-    z.pubFunk |= m;
+    z.funk.set(nr, an);
+    z.pubFunk.set(nr);
     sl->dirty |= (DIRTY_GRUPPE0 << gruppeVon(nr));
   }
+  return true;
+}
+
+bool LokLies(int adr, uint8_t& speed, bool& richtung, uint8_t& stufen, FunkBits& funk)
+{
+  if (!adrOk(adr)) return false;
+  Sperre s;
+  LokZustand* z = findeZustand(adr);
+  if (!z) return false;
+  speed = z->speed; richtung = z->richtung; stufen = z->stufen; funk = z->funk;
   return true;
 }
 
@@ -316,7 +325,7 @@ void LokMarkiereAllesFuerMqtt(int adr)
   LokZustand* z = holeZustand(adr, millis());
   if (!z) return;
   z->pubFlags = PUB_SPEED | PUB_RICHTUNG;
-  z->pubFunk = (1ULL << ANZAHL_FUNKTIONEN) - 1ULL;
+  z->pubFunk.set();
 }
 
 bool LokNaechsteAenderung(LokAenderung& out)
@@ -325,7 +334,7 @@ bool LokNaechsteAenderung(LokAenderung& out)
   for (int i = 0; i < MAX_ZUSTAENDE; i++)
   {
     LokZustand& z = zustand[i];
-    if (z.adr && (z.pubFlags || z.pubFunk))
+    if (z.adr && (z.pubFlags || z.pubFunk.any()))
     {
       out.adr = z.adr;
       out.speedGeaendert = z.pubFlags & PUB_SPEED;
@@ -335,7 +344,7 @@ bool LokNaechsteAenderung(LokAenderung& out)
       out.funkGeaendert = z.pubFunk;
       out.funk = z.funk;
       z.pubFlags = 0;
-      z.pubFunk = 0;
+      z.pubFunk.reset();
       return true;
     }
   }
@@ -398,12 +407,12 @@ bool WeicheNaechsteAenderung(int& adr, bool& zustandOut)
 // ---------------------------------------------------------------------------
 // DccTask: senden, auffrischen, aufräumen
 // ---------------------------------------------------------------------------
-static void sendeRefresh(uint16_t adr, uint8_t speed, bool richtung, uint8_t stufen, uint64_t funk)
+static void sendeRefresh(uint16_t adr, uint8_t speed, bool richtung, uint8_t stufen, const FunkBits& funk)
 {
   SendeGeschwindigkeit(adr, speed, richtung, stufen, WDH_REFRESH);
   for (int g = 0; g < ANZ_GRUPPEN; g++)
   {
-    if (funk & GRUPPEN_MASKE[g]) SendeFunktionsGruppe(adr, funk, g, WDH_REFRESH);   // nur Gruppen mit aktiven Funktionen
+    if (gruppeAktiv(funk, g)) SendeFunktionsGruppe(adr, funk, g, WDH_REFRESH);   // nur Gruppen mit aktiven Funktionen
   }
 }
 
@@ -430,9 +439,10 @@ void LokTabelleVerarbeite()
   for (int i = 0; i < MAX_AKTIV_LOKS; i++)
   {
     uint16_t adr;
-    uint8_t dirty, speed, stufen;
+    uint16_t dirty;
+    uint8_t speed, stufen;
     bool richtung;
-    uint64_t funk;
+    FunkBits funk;
     {
       Sperre s;
       adr = aktiv[i].adr;
@@ -464,7 +474,7 @@ void LokTabelleVerarbeite()
       uint16_t adr;
       uint8_t speed, stufen;
       bool richtung;
-      uint64_t funk;
+      FunkBits funk;
       {
         Sperre s;
         adr = aktiv[i].adr;
