@@ -64,14 +64,31 @@ Steuerbar über Home Assistant, direkt am Handy oder mit einem Handregler per ES
 2. `include/Zugangsdaten.h` anlegen (steht in `.gitignore`):
 
 ```cpp
-#define WLAN_SSID      "..."
-#define WLAN_PASSWORT  "..."
-#define WLAN_KANAL     1            // Kanal deines Routers
-#define MQTT_HOST      "..."
-#define MQTT_PORT      1883
-#define MQTT_USER      "..."
-#define MQTT_PASSWORT  "..."
-#define AP_PASSWORT    "..."        // WLAN der Zentrale, mind. 8 Zeichen
+#ifndef ZUGANGSDATEN_H
+#define ZUGANGSDATEN_H
+
+// DIESE DATEI NICHT IN GIT EINCHECKEN (in .gitignore eintragen)
+
+#define WLAN_SSID       "XXX"               // Name deines WLANs, mit dem sich die Zentrale verbinden soll
+#define WLAN_PASSWORT   "XXXXXXXX"          // Passwort deines WLANs
+#define WLAN_KANAL      1                   // fester 2,4-GHz-Kanal des Routers (ein Handregler muss denselben nutzen)
+
+#define MQTT_HOST       "XXX.XXX.XXX.XXX"   // IP deines Home Assistant
+#define MQTT_PORT       1883
+#define MQTT_USER       "XXX"               // in Home Assistant anlegen: Einstellungen -> Personen -> Benutzer
+#define MQTT_PASSWORT   "XXXXXXXX"
+
+// ---------------------------------------------------------------------------
+// Handy und Funk
+// ---------------------------------------------------------------------------
+const bool WEB_AP_AN = true;                 // eigenes WLAN der Zentrale (zusätzlich zum Heimnetz)
+#define AP_NAME "XXX"                        // Name des WLANs der Zentrale
+#ifndef AP_PASSWORT
+#define AP_PASSWORT "XXXXXXXX"               // mind. 8 Zeichen
+#endif
+const uint32_t WEB_HALT_NACH_MS = 10000;     // Handy so lange weg -> seine Loks halten an (0 = nie)
+
+#endif
 ```
 
 3. Bauen und flashen:
@@ -82,22 +99,20 @@ pio run -t upload
 
 ## Einstellungen
 
-In `include/Defines.h`:
+In `include/Defines.h` (die Einstellungen für das Handy-WLAN stehen in `Zugangsdaten.h`, siehe [Installation](#installation)):
 
 | Schalter | Standard | Wirkung |
 |---|---|---|
 | `STROMSENSOR_VORHANDEN` | `false` | Strommessung, Abschaltung bei 10 A (100 ms) oder 20 A (sofort) |
 | `PROGGLEIS_VORHANDEN` | `false` | Programmiergleis über L298N |
 | `SERVICE_UEBER_HAUPTGLEIS` | `true` | Ohne Programmiergleis Service-Befehle über das Hauptgleis senden |
-| `WEB_AP_AN` | `true` | Eigenes WLAN `DCC-Zentrale` |
-| `WEB_HALT_NACH_MS` | `10000` | Halt, wenn das Handy so lange weg ist (0 = nie) |
 | `FUNK_AN_DECODER` | `false` | Startwert des Funkwegs |
 
 ## Handy-Oberfläche
 
 | Wo | Adresse |
 |---|---|
-| Eigenes WLAN `DCC-Zentrale` | `http://192.168.4.1` |
+| Eigenes WLAN der Zentrale (`AP_NAME`) | `http://192.168.4.1` |
 | Heimnetz | `http://dcc-zentrale.local` |
 
 - **Fahren:** Geschwindigkeit, Richtung, STOP, Nothalt für alle, Funktionen
@@ -165,7 +180,7 @@ Der Decoder braucht weiterhin Strom vom Gleis oder aus einem Puffer.
 ## Sicherheit
 
 - Handyseite und Funk haben keine Anmeldung bzw. Verschlüsselung.
-- Das Standardpasswort des Zentralen-WLANs ist öffentlich. Setze ein eigenes `AP_PASSWORT`.
+- Wähle für das WLAN der Zentrale ein eigenes, sicheres `AP_PASSWORT`.
 - Sicherung und Kabel passend zum tatsächlich genutzten Strom wählen.
 - Privates Bastelprojekt, Nachbau auf eigene Gefahr. Strommessung, Programmiergleis, Handyoberfläche und Funk sind noch nicht ausgiebig an Hardware erprobt.
 
