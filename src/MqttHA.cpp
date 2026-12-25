@@ -14,6 +14,7 @@
 #include "Gleis.h"
 #include "Funk.h"
 #include "Web.h"
+#include "ListeSenden.h"
 
 // Die Konfiguration der Loks und der Gleisplan liegen NICHT in der Zentrale, sondern als "retained"
 // Nachrichten im MQTT-Broker (Home Assistant). Die Karten in Home Assistant schreiben sie, auch wenn
@@ -652,6 +653,7 @@ static void mqttTask(void*)
   {
     // Nichts hier darf lange warten, sonst reagiert die Handyseite nicht
     WebTick();
+    ListeTick();
     pruefeImpulse();
     uint32_t jetzt = millis();
 

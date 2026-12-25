@@ -7,6 +7,8 @@
 #include "Funk.h"
 #include "LokTabelle.h"
 #include "DCCProgrammierung.h"
+#include "ListeSenden.h"
+#include "Reichweite.h"
 
 
 // ESP-NOW erlaubt max. 250 Byte pro Nachricht. Ein Byte mehr für die abschließende 0.
@@ -71,6 +73,20 @@ void OnDataRecv(const uint8_t *mac_addr, const uint8_t *data, int len)          
     }
   }
 
+  if (id == 6)                                     // Steuereinheit will die Lok- und Weichenliste
+  {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    ListeAnfrage(info->src_addr, doc["v"] | 0U);
+#else
+    ListeAnfrage(mac_addr, doc["v"] | 0U);
+#endif
+  }
+
+  if (id == 7)                                     // Nothalt vom Handregler
+  {
+    LokNothaltAlle();
+  }
+
   if (id == 5)                                     // Programmierauftrag
   {
     ProgAuftrag a = { 0, doc["aktion"], doc["modus"], doc["lok"], doc["cv"], doc["wert"] };
@@ -82,6 +98,8 @@ void SetupESPNow()
 {
   WiFi.mode(WEB_AP_AN ? WIFI_AP_STA : WIFI_STA);
   if (WEB_AP_AN) WiFi.softAP(AP_NAME, AP_PASSWORT, WLAN_KANAL);   // gleicher Kanal wie ESP-NOW und Router
+
+  ReichweiteProtokoll();
 
   if (esp_now_init() != ESP_OK)
   {
