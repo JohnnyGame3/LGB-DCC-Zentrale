@@ -6,14 +6,6 @@
 #include "MqttHA.h"
 #include "Reichweite.h"
 
-static uint8_t ziel[6];
-static volatile bool angefragt = false;
-
-void ListeAnfrage(const uint8_t* mac)
-{
-  memcpy(ziel, mac, 6);
-  angefragt = true;
-}
 
 static const size_t MAX_ZEILE = 245;       // passt mit 5 Byte Kopf in eine ESP-NOW-Nachricht
 
